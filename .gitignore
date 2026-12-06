@@ -1,0 +1,19 @@
+.env
+config.json
+data/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Backups and migration copies of the two files above. They hold the same
+# secrets (token, password hashes) and must never be committed either.
+.env.*
+!.env.example
+config.json.*
+
+# Written on the machine itself, by the updater and by tools.
+update-manifest.json
+goobers-update-*.zip
+.claude/
+discord-bot/

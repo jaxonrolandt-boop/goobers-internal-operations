@@ -1,0 +1,1241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Goobers Internal Operations</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- A thin bar across the top while a request the user asked for is in
+     flight. The 5s status poll does not light it. -->
+<div id="progress" class="progress" aria-hidden="true"></div>
+
+<!-- ---------------------------------------------------------------- login -->
+<div id="login-view" class="login-shell">
+  <div class="login-glow" aria-hidden="true"></div>
+  <form id="login-form" class="login-card">
+    <div class="brand">
+      <span class="brand-mark">GIO</span>
+      <div class="brand-text">
+        <h1>Goobers Internal Operations</h1>
+        <p class="muted">Local control panel</p>
+      </div>
+    </div>
+
+    <div id="discord-step" hidden>
+      <p id="discord-prompt" class="fine muted">
+        This panel needs a Discord account on its list, and then the password.
+      </p>
+      <a id="discord-login" class="btn btn-discord btn-block" href="/auth/discord">
+        Sign in with Discord
+      </a>
+      <p id="discord-who" class="alert alert-ok" hidden></p>
+    </div>
+
+    <div class="field" id="password-field">
+      <label for="panel-password">Panel password</label>
+      <input id="panel-password" type="password" autocomplete="current-password" required>
+    </div>
+    <button type="submit" id="login-submit" class="btn btn-primary btn-block">Unlock</button>
+
+    <p id="login-error" class="alert alert-error" hidden></p>
+    <p class="fine muted">
+      This panel can empty a Discord server. Only sign in on a device you trust.
+    </p>
+  </form>
+</div>
+
+<!-- ------------------------------------------------------------------ app -->
+<div id="app" hidden>
+
+  <!-- Shown while the bot is not answering: restarting, stopped, or being
+       updated. The page keeps asking and takes this down when it is back. -->
+  <div id="offline" class="offline" role="status" hidden>
+    <span class="offline-dot" aria-hidden="true"></span>
+    <span id="offline-text">The bot is not answering. Waiting for it to come back.</span>
+  </div>
+
+  <header class="topbar" id="topbar">
+    <div class="topbar-group">
+      <span class="brand-mark">GIO</span>
+      <span class="topbar-title">Goobers Internal&nbsp;Operations</span>
+      <span id="topbar-version" class="topbar-version" hidden></span>
+    </div>
+    <div class="topbar-group">
+      <!-- Which server everything on screen applies to. Deliberately in the
+           topbar rather than inside a tab: every tab is scoped by it. -->
+      <label class="server-switch">
+        <span class="server-switch-label">Server</span>
+        <select id="server-select" aria-label="Which server to manage"></select>
+      </label>
+      <span id="chip-window" class="chip chip-plain chip-owner" hidden
+            title="This is the owner window. It works only on the PC the bot runs on.">Owner window</span>
+      <span id="chip-elsewhere" class="chip chip-danger" hidden></span>
+      <span id="chip-bot" class="chip chip-idle">connecting</span>
+      <button id="logout" class="btn btn-ghost btn-sm">Log out</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist">
+    <!-- Slides under whichever tab is selected. Positioned from app.js. -->
+    <span class="tab-ink" id="tab-ink" aria-hidden="true"></span>
+
+    <button class="tab is-active" data-view="overview" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span class="tab-label">Overview</span>
+    </button>
+    <button class="tab" data-view="wipe" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg>
+      <span class="tab-label">Wipe</span>
+    </button>
+    <button class="tab" data-view="settings" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h8M20 6h-2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/></svg>
+      <span class="tab-label">Settings</span>
+    </button>
+    <button class="tab" data-view="roles" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3z"/><path d="M9 12l2.2 2.2L15 10"/></svg>
+      <span class="tab-label">Roles</span>
+    </button>
+    <button class="tab" data-view="access" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5M16 4.8a3.5 3.5 0 010 6.4M18.5 14.8c1.7.8 2.8 2.5 3 5.2"/></svg>
+      <span class="tab-label">Access</span>
+    </button>
+    <button class="tab" data-view="tickets" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 012-2h14a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 000-4V8z"/><path d="M14 9v6"/></svg>
+      <span class="tab-label">Tickets</span>
+      <span class="tab-badge" id="badge-tickets" hidden></span>
+    </button>
+    <button class="tab" data-view="applications" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3"/></svg>
+      <span class="tab-label">Applications</span>
+      <span class="tab-badge" id="badge-applications" hidden></span>
+    </button>
+    <button class="tab" data-view="staff" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><circle cx="12" cy="11" r="2.4"/><path d="M8 17c.6-1.9 2-2.8 4-2.8s3.4.9 4 2.8M9.5 3h5v2"/></svg>
+      <span class="tab-label">Staff</span>
+    </button>
+    <button class="tab" data-view="security" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3M12 15v2"/></svg>
+      <span class="tab-label">Security</span>
+      <span class="tab-badge" id="badge-security" hidden></span>
+    </button>
+    <button class="tab" data-view="audit" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+      <span class="tab-label">Audit log</span>
+    </button>
+    <!-- Not an area anybody can be given: app.js shows it to the owner
+         window and to nothing else. -->
+    <button class="tab tab-owner" data-view="owner" role="tab" hidden>
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4.2"/><path d="M11 12l9.5-9.5M16.5 6.5l3 3M13.5 9.5l2.2 2.2"/></svg>
+      <span class="tab-label">Owner</span>
+    </button>
+    <button class="tab tab-owner" data-view="stats" role="tab" hidden>
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-5M11 16V6M16 16v-8M21 16v-3"/></svg>
+      <span class="tab-label">Stats</span>
+    </button>
+    <!-- Only in a window that holds one tab torn out of the main one. -->
+    <button id="tab-putback" class="btn btn-ghost btn-sm tabs-putback" type="button" hidden
+            title="Close this window and put the tab back in the main window">Put back</button>
+  </nav>
+
+  <main class="content">
+
+    <!-- ------------------------------------------------------- overview -->
+    <section class="view" data-view="overview">
+
+      <!-- Only rendered when a moderator is waiting on an answer. -->
+      <article id="purge-card" class="card card-alert" hidden>
+        <header class="card-head">
+          <h2>Purge request</h2>
+          <span id="purge-timer" class="chip chip-danger"></span>
+        </header>
+        <p id="purge-summary" class="card-lead"></p>
+        <form id="purge-form">
+          <div class="field-grid">
+            <div class="field">
+              <label for="purge-password">Wipe password</label>
+              <input id="purge-password" type="password" autocomplete="off" required>
+            </div>
+            <div class="field">
+              <label for="purge-phrase">Confirmation phrase</label>
+              <input id="purge-phrase" type="text" autocomplete="off" required>
+            </div>
+            <div class="field">
+              <label for="purge-guild">Server name, typed exactly</label>
+              <input id="purge-guild" type="text" autocomplete="off" required>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="submit" class="btn btn-danger">Approve and wipe now</button>
+            <button id="purge-deny" type="button" class="btn btn-ghost">Deny</button>
+          </div>
+        </form>
+        <p id="purge-msg" class="alert alert-error" hidden></p>
+      </article>
+
+      <!-- Watch only. The panel takes no part in a vote. -->
+      <article id="vote-card" class="card" hidden>
+        <header class="card-head">
+          <h2>Moderator vote</h2>
+          <span id="vote-chip" class="chip chip-idle"></span>
+        </header>
+        <p id="vote-summary" class="card-lead"></p>
+        <div id="vote-bar" class="vote-bar"><span id="vote-fill"></span></div>
+        <p id="vote-tally" class="muted fine"></p>
+      </article>
+
+      <div class="stat-grid" id="stat-grid"></div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Wipe gates</h2>
+          <span class="muted fine">Live state of every switch that governs a wipe</span>
+        </header>
+        <div id="gates" class="badge-row"></div>
+      </article>
+
+      <article class="card" id="activity-card" hidden>
+        <header class="card-head">
+          <h2>Recent activity</h2>
+          <button id="activity-more" type="button" class="btn btn-ghost btn-sm">Open the audit log</button>
+        </header>
+        <div id="activity" class="feed"></div>
+      </article>
+    </section>
+
+    <!-- ----------------------------------------------------------- wipe -->
+    <section class="view" data-view="wipe" hidden>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Dry run</h2>
+          <span class="chip chip-safe">Deletes nothing</span>
+        </header>
+        <p class="card-lead">
+          Counts what a wipe would remove, channel by channel, and touches
+          nothing. Needs none of the gates below. Counting stops at 5,000 per
+          channel so this finishes in minutes on a big server.
+        </p>
+        <div class="btn-row">
+          <button id="dryrun" class="btn btn-primary">Start dry run</button>
+          <button id="cancel" class="btn btn-warn" hidden>Stop the running job</button>
+        </div>
+      </article>
+
+      <article class="card card-danger">
+        <header class="card-head">
+          <h2>Run a real wipe</h2>
+          <span class="chip chip-danger">No undo</span>
+        </header>
+
+        <div id="prereqs" class="prereq-row"></div>
+
+        <ol class="stepper" id="stepper">
+
+          <li class="step" id="step-1">
+            <div class="step-head">
+              <span class="step-num">1</span>
+              <div class="step-title">
+                <h3>Arm the wipe</h3>
+                <p class="muted">
+                  Takes the panel password, not the wipe password. Arming by
+                  itself deletes nothing.
+                </p>
+              </div>
+              <span class="step-state" id="step-1-state">To do</span>
+            </div>
+            <div class="step-body">
+              <form id="arm-form" class="inline-form">
+                <div class="field">
+                  <label for="arm-password">Panel password</label>
+                  <input id="arm-password" type="password" autocomplete="off" required>
+                </div>
+                <button type="submit" class="btn btn-primary">Arm</button>
+                <button id="disarm" type="button" class="btn btn-ghost">Disarm</button>
+              </form>
+            </div>
+          </li>
+
+          <li class="step is-locked" id="step-2">
+            <div class="step-head">
+              <span class="step-num">2</span>
+              <div class="step-title">
+                <h3>Get a confirmation code</h3>
+                <p class="muted">
+                  Eight digits, dead in two minutes, single use. It puts a
+                  deadline on an armed wipe.
+                </p>
+              </div>
+              <span class="step-state" id="step-2-state">Locked</span>
+            </div>
+            <div class="step-body">
+              <div class="inline-form">
+                <button id="confirm-code" class="btn btn-primary">Generate code</button>
+                <output id="code-out" class="code-chip" hidden></output>
+                <span id="code-timer" class="muted fine" hidden></span>
+              </div>
+              <p id="code-msg" class="alert alert-error" hidden></p>
+            </div>
+          </li>
+
+          <li class="step is-locked" id="step-3">
+            <div class="step-head">
+              <span class="step-num">3</span>
+              <div class="step-title">
+                <h3>Run it</h3>
+                <p class="muted">
+                  Every field is required. This is the point of no return.
+                </p>
+              </div>
+              <span class="step-state" id="step-3-state">Locked</span>
+            </div>
+            <div class="step-body">
+              <form id="execute-form">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="exec-password">Wipe password</label>
+                    <input id="exec-password" type="password" autocomplete="off" required>
+                  </div>
+                  <div class="field">
+                    <label for="exec-phrase">Confirmation phrase</label>
+                    <input id="exec-phrase" type="text" autocomplete="off" required>
+                  </div>
+                  <div class="field">
+                    <label for="exec-guild">Server name, typed exactly</label>
+                    <input id="exec-guild" type="text" autocomplete="off" required>
+                  </div>
+                  <div class="field">
+                    <label for="exec-code">Code from step 2</label>
+                    <input id="exec-code" type="text" inputmode="numeric" autocomplete="off"
+                           maxlength="8" required>
+                  </div>
+                </div>
+                <div class="btn-row">
+                  <button type="submit" class="btn btn-danger">Wipe every channel</button>
+                </div>
+              </form>
+              <p id="exec-msg" class="alert alert-error" hidden></p>
+            </div>
+          </li>
+        </ol>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Job output</h2>
+          <span id="job-chip" class="chip chip-idle">idle</span>
+        </header>
+        <pre id="wipe-out" class="console">No job has run yet.</pre>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>One-time code for the Discord command</h2>
+        </header>
+        <p class="card-lead">
+          A separate code for <code>/wipe execute</code>, usable only when
+          <code>allow_discord_trigger</code> is on. It cannot be used for step
+          3 above, and a step 3 code cannot be used here.
+        </p>
+        <form id="discord-code-form" class="inline-form">
+          <div class="field">
+            <label for="discord-code-password">Wipe password</label>
+            <input id="discord-code-password" type="password" autocomplete="off" required>
+          </div>
+          <button type="submit" class="btn btn-ghost">Generate</button>
+          <output id="discord-code-out" class="code-chip" hidden></output>
+        </form>
+        <p id="discord-code-msg" class="alert alert-error" hidden></p>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Wipe settings</h2>
+          <span class="muted fine">Everything that governs a wipe</span>
+        </header>
+        <p class="card-lead">
+          These used to live in Settings. They are here instead, under the
+          thing they govern, so you are never changing a wipe's rules on a
+          different screen from the wipe.
+        </p>
+        <form id="wipe-config-form" class="config-form"></form>
+        <div class="btn-row sticky-actions">
+          <button id="wipe-config-save" class="btn btn-primary">Save wipe settings</button>
+          <button id="wipe-config-reload" type="button" class="btn btn-ghost">
+            Discard changes
+          </button>
+          <span id="wipe-config-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ------------------------------------------------------- settings -->
+    <section class="view" data-view="settings" hidden>
+      <article class="card">
+        <header class="card-head">
+          <h2>Settings</h2>
+          <span class="muted fine">Read live from your server</span>
+        </header>
+        <p class="card-lead">
+          Ticket settings live in the Tickets tab and application settings in
+          the Applications tab, next to the things they change.
+        </p>
+        <form id="config-form" class="config-form"></form>
+        <div class="btn-row sticky-actions">
+          <button id="config-save" class="btn btn-primary">Save settings</button>
+          <button id="config-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="config-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ---------------------------------------------------------- roles -->
+    <section class="view" data-view="roles" hidden>
+      <article class="card">
+        <header class="card-head">
+          <h2>Roles</h2>
+          <span id="roles-bot" class="muted fine"></span>
+        </header>
+        <p class="card-lead">
+          Give and take Discord roles through the bot. It can only touch roles
+          below its own in the server's list, which is Discord's rule, not
+          this panel's.
+        </p>
+        <p id="roles-state" class="alert" hidden></p>
+
+        <details id="role-new">
+          <summary>Make a new role</summary>
+          <div class="role-new-body">
+            <p id="role-new-note" class="fine muted" hidden></p>
+
+            <div class="field-grid">
+              <div class="field">
+                <label for="role-new-name">Name</label>
+                <input id="role-new-name" type="text" maxlength="100"
+                       autocomplete="off" placeholder="Admin">
+              </div>
+              <div class="field">
+                <label for="role-new-colour">Colour</label>
+                <input id="role-new-colour" type="color" value="#5b7cfa">
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <label class="perm">
+                <input id="role-new-hoist" type="checkbox">
+                <span>Show these members separately in the sidebar</span>
+              </label>
+              <label class="perm">
+                <input id="role-new-mentionable" type="checkbox">
+                <span>Let anyone @mention it</span>
+              </label>
+            </div>
+
+            <div id="perm-groups"></div>
+
+            <div class="btn-row">
+              <button id="role-new-submit" type="button" class="btn btn-primary">
+                Create role
+              </button>
+              <button id="role-new-reset" type="button" class="btn btn-ghost">
+                Clear
+              </button>
+              <span id="role-new-count" class="fine muted"></span>
+            </div>
+            <p id="role-new-msg" class="alert" hidden></p>
+          </div>
+        </details>
+
+        <div id="member-browse">
+          <div class="field">
+            <label for="member-search">Find a member</label>
+            <input id="member-search" autocomplete="off" placeholder="name, or a user id">
+          </div>
+
+          <div class="table-wrap">
+            <table id="members-table" class="table">
+              <thead><tr><th>Member</th><th>Roles</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="members-empty" class="empty" hidden>Nobody matches that.</p>
+        </div>
+
+        <div id="member-roles" hidden>
+          <header class="card-head">
+            <h3 id="member-roles-title"></h3>
+            <button id="member-roles-close" type="button" class="btn btn-ghost btn-sm">
+              Close
+            </button>
+          </header>
+          <div class="table-wrap">
+            <table id="role-table" class="table">
+              <thead><tr><th>Role</th><th>Permissions</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <p id="roles-error" class="alert alert-error" hidden></p>
+      </article>
+    </section>
+
+    <!-- --------------------------------------------------------- access -->
+    <section class="view" data-view="access" hidden>
+      <article class="card">
+        <header class="card-head">
+          <h2>Who can sign in</h2>
+          <span class="muted fine">Discord accounts allowed past the login</span>
+        </header>
+        <p class="card-lead">
+          Each account sees only the tabs ticked for it. Owners always see
+          everything. Anyone given <strong>Wipe</strong> can empty a server,
+          so hand that one out as carefully as you would the password itself.
+        </p>
+        <p id="access-state" class="alert" hidden></p>
+
+        <div class="table-wrap">
+          <table id="users-table" class="table">
+            <thead>
+              <tr><th>Discord user id</th><th></th><th>Can see</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="users-empty" class="empty" hidden>Nobody is on the list.</p>
+
+        <form id="add-user-form">
+          <div class="field">
+            <label for="new-user-id">Add a Discord user id</label>
+            <input id="new-user-id" inputmode="numeric" autocomplete="off"
+                   placeholder="1357924680135792461">
+          </div>
+          <div class="field">
+            <label>What they can see</label>
+            <div id="new-user-areas" class="area-picker"></div>
+          </div>
+          <div class="btn-row">
+            <button type="submit" class="btn btn-primary">Add</button>
+          </div>
+        </form>
+        <p id="access-error" class="alert alert-error" hidden></p>
+        <p class="fine muted">
+          To find an id: in Discord, Settings &rarr; Advanced &rarr; Developer
+          Mode, then right-click a user and Copy User ID.
+        </p>
+      </article>
+    </section>
+
+    <!-- -------------------------------------------------------- tickets -->
+    <section class="view" data-view="tickets" hidden>
+
+      <div class="stat-grid" id="ticket-stats"></div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Tickets</h2>
+          <span id="ticket-count" class="chip chip-idle">0 open</span>
+        </header>
+        <div class="toolbar">
+          <div class="seg" id="ticket-filter" role="group" aria-label="Which tickets to show">
+            <button type="button" class="seg-btn is-active" data-status="">All</button>
+            <button type="button" class="seg-btn" data-status="open">Open</button>
+            <button type="button" class="seg-btn" data-status="closed">Closed</button>
+          </div>
+          <input id="ticket-search" class="search" type="search" autocomplete="off"
+                 placeholder="Search by subject, person or number">
+          <button id="tickets-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table id="tickets-table" class="table table-click">
+            <thead>
+              <tr>
+                <th>#</th><th>Subject</th><th>Type</th><th>Opened by</th>
+                <th>Handled by</th><th>Opened</th><th>Status</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="tickets-empty" class="empty" hidden>No tickets yet.</p>
+        <p class="fine muted table-hint">Select a ticket to see its answers, its transcript, or to close it.</p>
+      </article>
+
+      <article class="card" id="ticket-post-card">
+        <header class="card-head">
+          <h2>Post the ticket panel</h2>
+          <span class="muted fine">The message with the buttons</span>
+        </header>
+        <p class="card-lead">
+          Sends the panel message to a channel. Post it again after changing
+          the wording or the ticket types below: a message already in Discord
+          keeps the buttons it was posted with, though those keep working.
+        </p>
+        <div class="inline-form">
+          <div class="field">
+            <label for="ticket-post-channel">Channel</label>
+            <select id="ticket-post-channel"></select>
+          </div>
+          <button id="ticket-post" type="button" class="btn btn-primary">Post panel</button>
+        </div>
+        <p id="ticket-post-msg" class="alert" hidden></p>
+      </article>
+
+      <article class="card" id="ticket-types-card">
+        <header class="card-head">
+          <h2>Ticket types</h2>
+          <span id="ticket-types-count" class="chip chip-plain chip-idle"></span>
+        </header>
+        <p class="card-lead">
+          Each type is its own button on the panel message, with its own
+          questions, staff, category and wording. Leave this empty for a
+          single "Open a ticket" button. Up to five show as buttons; more
+          than that become a drop-down menu.
+        </p>
+        <div id="ticket-types" class="builder"></div>
+        <div class="btn-row sticky-actions">
+          <button id="ticket-type-add" type="button" class="btn btn-ghost">Add a ticket type</button>
+          <button id="ticket-types-save" type="button" class="btn btn-primary">Save ticket types</button>
+          <button id="ticket-types-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="ticket-types-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card" id="ticket-settings-card">
+        <header class="card-head">
+          <h2>Ticket settings</h2>
+          <span class="muted fine">How tickets open, look and close</span>
+        </header>
+        <form id="tickets-config-form" class="config-form"></form>
+        <div class="btn-row sticky-actions">
+          <button id="tickets-config-save" type="button" class="btn btn-primary">Save ticket settings</button>
+          <button id="tickets-config-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="tickets-config-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- --------------------------------------------------- applications -->
+    <section class="view" data-view="applications" hidden>
+
+      <div class="stat-grid" id="app-stats"></div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Applications</h2>
+          <span id="app-count" class="chip chip-idle">0 waiting</span>
+        </header>
+        <div class="toolbar">
+          <div class="seg" id="app-filter" role="group" aria-label="Which applications to show">
+            <button type="button" class="seg-btn is-active" data-status="pending">Waiting</button>
+            <button type="button" class="seg-btn" data-status="accepted">Accepted</button>
+            <button type="button" class="seg-btn" data-status="denied">Denied</button>
+            <button type="button" class="seg-btn" data-status="">All</button>
+          </div>
+          <input id="app-search" class="search" type="search" autocomplete="off"
+                 placeholder="Search by person, form or number">
+          <button id="apps-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table id="apps-table" class="table table-click">
+            <thead>
+              <tr><th>#</th><th>Form</th><th>From</th><th>Sent</th><th>Status</th><th>Decided by</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="apps-empty" class="empty" hidden>Nothing here.</p>
+        <p class="fine muted table-hint">Select an application to read it and to accept or deny it.</p>
+      </article>
+
+      <article class="card" id="app-post-card">
+        <header class="card-head">
+          <h2>Post the application panel</h2>
+          <span class="muted fine">The message with the Apply buttons</span>
+        </header>
+        <p class="card-lead">
+          Sends a message with one button per open form. People can also use
+          <code>/apply</code> anywhere in the server.
+        </p>
+        <div class="inline-form">
+          <div class="field">
+            <label for="app-post-channel">Channel</label>
+            <select id="app-post-channel"></select>
+          </div>
+          <button id="app-post" type="button" class="btn btn-primary">Post panel</button>
+        </div>
+        <p id="app-post-msg" class="alert" hidden></p>
+      </article>
+
+      <article class="card" id="app-forms-card">
+        <header class="card-head">
+          <h2>Application forms</h2>
+          <span id="app-forms-count" class="chip chip-plain chip-idle"></span>
+        </header>
+        <p class="card-lead">
+          Each form is something people can apply for. Up to fifteen
+          questions, asked five at a time. When an application is accepted
+          the bot gives the roles you pick here and tells the applicant.
+        </p>
+        <p id="app-roles-note" class="alert" hidden></p>
+        <div id="app-forms" class="builder"></div>
+        <div class="btn-row sticky-actions">
+          <button id="app-form-add" type="button" class="btn btn-ghost">Add a form</button>
+          <button id="app-forms-save" type="button" class="btn btn-primary">Save forms</button>
+          <button id="app-forms-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="app-forms-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card" id="app-settings-card">
+        <header class="card-head">
+          <h2>Application settings</h2>
+          <span class="muted fine">Who reviews, and the rules for applying</span>
+        </header>
+        <form id="apps-config-form" class="config-form"></form>
+        <div class="btn-row sticky-actions">
+          <button id="apps-config-save" type="button" class="btn btn-primary">Save application settings</button>
+          <button id="apps-config-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="apps-config-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ---------------------------------------------------------- staff -->
+    <section class="view" data-view="staff" hidden>
+
+      <div class="stat-grid" id="staff-stats"></div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Staff roster</h2>
+          <span id="staff-count" class="chip chip-plain chip-idle">0 on the roster</span>
+        </header>
+        <p class="card-lead">
+          Who handled what, counted from the tickets and applications
+          themselves. Nothing here is typed in by hand, so it cannot drift
+          from the Tickets and Applications tabs.
+        </p>
+        <p id="staff-note" class="alert alert-warn" hidden></p>
+        <div class="toolbar">
+          <div class="seg" id="staff-period" role="group" aria-label="How far back to count">
+            <button type="button" class="seg-btn" data-status="7">7 days</button>
+            <button type="button" class="seg-btn is-active" data-status="30">30 days</button>
+            <button type="button" class="seg-btn" data-status="90">90 days</button>
+            <button type="button" class="seg-btn" data-status="0">All time</button>
+          </div>
+          <input id="staff-search" class="search" type="search" autocomplete="off"
+                 placeholder="Search by name, role or user id">
+          <button id="staff-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table id="staff-table" class="table table-click table-people">
+            <thead>
+              <tr>
+                <th>Member</th><th>Tickets handled</th><th>Claimed</th><th>Closed</th>
+                <th>Applications</th><th>Last active</th><th>Strikes</th><th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="staff-empty" class="empty" hidden>Nobody is on the roster yet.</p>
+        <p class="fine muted table-hint">
+          Select someone to read their record, or to add a strike, a promotion or a note.
+        </p>
+      </article>
+
+      <article class="card" id="staff-open-card">
+        <header class="card-head">
+          <h2>Open anyone's record</h2>
+          <span class="muted fine">For somebody who is not listed above</span>
+        </header>
+        <p class="card-lead">
+          The roster fills itself in. To start a record for somebody it has
+          not picked up yet, paste their Discord user id.
+        </p>
+        <div class="inline-form">
+          <div class="field">
+            <label for="staff-open-id">Discord user id</label>
+            <input id="staff-open-id" inputmode="numeric" autocomplete="off"
+                   placeholder="1357924680135792461">
+          </div>
+          <button id="staff-open" type="button" class="btn btn-primary">Open record</button>
+        </div>
+        <p id="staff-open-msg" class="alert" hidden></p>
+      </article>
+
+      <article class="card" id="staff-report-card">
+        <header class="card-head">
+          <h2>Weekly report</h2>
+          <span id="staff-report-when" class="muted fine"></span>
+        </header>
+        <p class="card-lead">
+          A summary of the last seven days, posted to the report channel: who
+          was most active, who did nothing, and any strikes given. Nobody is
+          pinged by it.
+        </p>
+        <div class="btn-row">
+          <button id="staff-report-send" type="button" class="btn btn-primary">Send a report now</button>
+          <span id="staff-report-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card" id="staff-settings-card">
+        <header class="card-head">
+          <h2>Staff settings</h2>
+          <span class="muted fine">Who is staff, the strike rules, and the report</span>
+        </header>
+        <form id="staff-config-form" class="config-form"></form>
+        <div class="btn-row sticky-actions">
+          <button id="staff-config-save" type="button" class="btn btn-primary">Save staff settings</button>
+          <button id="staff-config-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="staff-config-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ------------------------------------------------------- security -->
+    <section class="view" data-view="security" hidden>
+
+      <div class="stat-grid" id="security-stats"></div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Lockdown</h2>
+          <span id="security-lockdown-chip" class="chip chip-plain chip-idle">not locked down</span>
+        </header>
+        <p class="card-lead">
+          A lockdown stops everyone talking, starting threads and reacting,
+          and pauses invites so nobody new can join. Members can still read.
+          The anti-raid starts one by itself when a raid begins; you can start
+          one here, or with <code>/lockdown start</code> in Discord.
+        </p>
+        <p id="security-lockdown-state" class="alert alert-warn" hidden></p>
+        <div class="btn-row">
+          <button id="security-lockdown-start" type="button" class="btn btn-danger">Lock the server down</button>
+          <button id="security-lockdown-end" type="button" class="btn btn-primary" hidden>End the lockdown</button>
+          <button id="security-lockdown-kick" type="button" class="btn btn-ghost" hidden>Kick the new accounts</button>
+          <span id="security-lockdown-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Can it do its job?</h2>
+          <button id="security-test" type="button" class="btn btn-ghost btn-sm">Send a test alert</button>
+        </header>
+        <p class="card-lead">
+          What the anti-raid, the anti-nuke and the server log need from
+          Discord, and whether they have it in this server.
+        </p>
+        <p id="security-test-msg" class="alert" hidden></p>
+        <ul id="security-checks" class="ready-list"></ul>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Anti-nuke alerts</h2>
+          <span id="security-incident-count" class="chip chip-plain chip-idle">none</span>
+        </header>
+        <p class="card-lead">
+          Everyone the anti-nuke has stopped in this server, newest first. If
+          it stopped somebody you trust, give their roles back here or with
+          the button on the alert in Discord.
+        </p>
+        <div class="table-wrap">
+          <table id="security-incidents" class="table table-people">
+            <thead>
+              <tr><th>When</th><th>Who</th><th>What they did</th><th>What was done</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="security-incidents-empty" class="empty" hidden>The anti-nuke has not had to act in this server.</p>
+      </article>
+
+      <article class="card" id="security-settings-card">
+        <header class="card-head">
+          <h2>Security settings</h2>
+          <span class="muted fine">Alerts, the anti-raid, the anti-nuke and the server log</span>
+        </header>
+        <form id="security-config-form" class="config-form"></form>
+        <div class="btn-row sticky-actions">
+          <button id="security-config-save" type="button" class="btn btn-primary">Save security settings</button>
+          <button id="security-config-reload" type="button" class="btn btn-ghost">Discard changes</button>
+          <span id="security-config-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ---------------------------------------------------------- audit -->
+    <section class="view" data-view="audit" hidden>
+      <article class="card">
+        <header class="card-head">
+          <h2>Audit log</h2>
+          <button id="audit-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+        </header>
+        <p class="card-lead">
+          Every security decision, refusals included. Written to
+          <code>data/audit.jsonl</code>; secrets are redacted by name.
+        </p>
+        <div class="toolbar">
+          <input id="audit-search" class="search" type="search" autocomplete="off"
+                 placeholder="Filter, for example ticket or panel.login">
+          <span id="audit-count" class="muted fine"></span>
+        </div>
+        <div id="audit-out" class="feed feed-tall"></div>
+      </article>
+    </section>
+
+    <!-- ---------------------------------------------------------- owner -->
+    <!-- Only the owner window is ever shown this tab, and the server refuses
+         everything on it to anybody else. -->
+    <section class="view" data-view="owner" hidden>
+
+      <p class="alert alert-warn owner-note">
+        This tab exists only in this window, on the PC the bot runs on. Nobody
+        who signs in to the web panel can see it, or use anything on it.
+      </p>
+      <p class="fine muted">
+        Any tab can be dragged out of the bar into a window of its own. Drag it
+        back onto the bar, or press Put back in that window, to return it.
+      </p>
+
+      <div class="stat-grid" id="owner-stats"></div>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>The bot</h2>
+          <span id="owner-version" class="muted fine"></span>
+        </header>
+        <p class="card-lead">
+          Restarting or stopping the bot takes the panel down with it. This
+          window waits, and signs itself back in when the bot is up again.
+        </p>
+        <p id="owner-power-note" class="alert alert-warn" hidden></p>
+        <div class="btn-row">
+          <button id="owner-restart" type="button" class="btn btn-primary">Restart the bot</button>
+          <button id="owner-stop" type="button" class="btn btn-danger">Stop the bot</button>
+          <button id="owner-update" type="button" class="btn btn-ghost">Install update...</button>
+          <span id="owner-power-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Backups</h2>
+          <span id="owner-backup-count" class="chip chip-plain chip-idle">0 backups</span>
+        </header>
+        <p class="card-lead">
+          Copies of the settings and the database. Restoring one replaces
+          what is there now and restarts the bot. What it replaces is saved
+          first, so a restore can itself be undone.
+        </p>
+        <p id="owner-restore-pending" class="alert alert-warn" hidden></p>
+        <div class="toolbar">
+          <button id="owner-backup-now" type="button" class="btn btn-primary btn-sm">Back up now</button>
+          <button id="owner-backup-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+          <button id="owner-restore-cancel" type="button" class="btn btn-ghost btn-sm" hidden>Cancel the restore</button>
+        </div>
+        <div class="table-wrap">
+          <table id="owner-backups" class="table">
+            <thead>
+              <tr><th>Made</th><th>Kind</th><th>Holds</th><th>Size</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="owner-backups-empty" class="empty" hidden>
+          No backups yet. The first nightly one is made after 04:00.
+        </p>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Server layout</h2>
+          <span id="owner-layout-count" class="chip chip-plain chip-idle">no snapshots</span>
+        </header>
+        <p class="card-lead">
+          A copy of the roles, channels and permissions of the server picked
+          at the top, taken once a day. If the server is wrecked, rebuilding
+          puts back what is missing. It never deletes or changes anything that
+          is still there.
+        </p>
+        <p id="owner-layout-note" class="alert alert-warn" hidden></p>
+        <div class="toolbar">
+          <button id="owner-layout-take" type="button" class="btn btn-primary btn-sm">Take one now</button>
+          <button id="owner-layout-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+          <span id="owner-layout-msg" class="form-msg" hidden></span>
+        </div>
+        <div id="owner-layout-job" class="feed" hidden></div>
+        <div class="table-wrap">
+          <table id="owner-layouts" class="table">
+            <thead>
+              <tr><th>Taken</th><th>Roles</th><th>Channels</th><th>Role holders</th><th>Size</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="owner-layouts-empty" class="empty" hidden>
+          No snapshot of this server yet. The first is taken soon after the bot starts.
+        </p>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Speak as the bot</h2>
+          <span class="muted fine">In the server picked at the top</span>
+        </header>
+        <p class="card-lead">
+          Posts a message in a channel as the bot. What was sent is written
+          to the audit log.
+        </p>
+        <div class="field">
+          <label for="owner-say-channel">Channel</label>
+          <select id="owner-say-channel"></select>
+        </div>
+        <div class="field">
+          <label for="owner-say-text">Message</label>
+          <textarea id="owner-say-text" rows="4" maxlength="2000"></textarea>
+          <span id="owner-say-count" class="field-hint">0 of 2000</span>
+        </div>
+        <label class="check-row">
+          <input id="owner-say-pings" type="checkbox">
+          <span>Let it ping: @everyone, @here, and any role or person named in the message</span>
+        </label>
+        <div class="btn-row">
+          <button id="owner-say-send" type="button" class="btn btn-primary">Send as the bot</button>
+          <span id="owner-say-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Servers the bot is in</h2>
+          <span id="owner-server-count" class="chip chip-plain chip-idle">0 servers</span>
+        </header>
+        <p class="card-lead">
+          Leaving takes the bot out of a server at once. Its settings and
+          records here are kept; getting it back in takes a new invite.
+        </p>
+        <div class="table-wrap">
+          <table id="owner-servers" class="table">
+            <thead>
+              <tr><th>Server</th><th>Members</th><th>Server id</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Staff data</h2>
+          <span id="owner-data-count" class="chip chip-plain chip-idle">nobody</span>
+        </header>
+        <p class="card-lead">
+          What the bot holds about each staff member, in the server picked at
+          the top. Erasing is for somebody who has asked for their data to be
+          deleted. It cannot be undone.
+        </p>
+        <div class="toolbar">
+          <input id="owner-data-id" class="search" type="text" inputmode="numeric" autocomplete="off"
+                 placeholder="Somebody not listed: their Discord user id">
+          <button id="owner-data-find" type="button" class="btn btn-ghost btn-sm">Look up</button>
+          <button id="owner-data-refresh" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+          <span id="owner-data-msg" class="form-msg" hidden></span>
+        </div>
+        <div class="table-wrap">
+          <table id="owner-data" class="table table-people">
+            <thead>
+              <tr>
+                <th>Member</th><th>Their record</th><th>Written for others</th>
+                <th>Tickets handled</th><th>Applications decided</th><th>In the action log</th><th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="owner-data-empty" class="empty" hidden>
+          Nothing is held about any staff member in this server.
+        </p>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Only in this window</h2>
+          <span class="muted fine">Tabs the web panel does not get</span>
+        </header>
+        <p class="card-lead">
+          Tick a tab to take it away from the web panel for everyone, owners
+          included. It then works in this window and nowhere else.
+        </p>
+        <div id="owner-lock" class="area-picker"></div>
+        <div class="btn-row">
+          <button id="owner-lock-save" type="button" class="btn btn-primary">Save</button>
+          <span id="owner-lock-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Web sign-ins</h2>
+          <span id="owner-session-count" class="chip chip-plain chip-idle">nobody signed in</span>
+        </header>
+        <p class="card-lead">
+          Everyone signed in to the web panel right now. Signing them out
+          takes nobody off the Access list: they can sign in again.
+        </p>
+        <p id="owner-session-names" class="fine muted" hidden></p>
+        <div class="btn-row">
+          <button id="owner-signout" type="button" class="btn btn-danger">Sign everyone else out</button>
+          <span id="owner-signout-msg" class="form-msg" hidden></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- ---------------------------------------------------------- stats -->
+    <section class="view" data-view="stats" hidden>
+
+      <p class="alert alert-warn owner-note">
+        Numbers about the bot itself, across every server it is in. Like the
+        Owner tab, this exists only in this window.
+      </p>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Uptime</h2>
+          <span id="stats-updated" class="muted fine"></span>
+        </header>
+        <div class="stat-grid" id="stats-uptime"></div>
+        <h3 class="chart-title">Time up, day by day</h3>
+        <div class="chart" id="stats-uptime-chart"></div>
+        <details class="chart-table">
+          <summary>As a table</summary>
+          <div class="table-wrap">
+            <table id="stats-uptime-table" class="table">
+              <thead><tr><th>Day</th><th>Up</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+        <h3 class="chart-title">Recent runs</h3>
+        <div class="table-wrap">
+          <table id="stats-runs" class="table">
+            <thead><tr><th>Started</th><th>Stopped</th><th>Ran for</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Discord</h2>
+          <span id="stats-connection" class="chip chip-plain chip-idle"></span>
+        </header>
+        <div class="stat-grid" id="stats-discord"></div>
+        <h3 class="chart-title">Latency, the last hour</h3>
+        <div class="chart" id="stats-latency-chart"></div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Activity</h2>
+          <span id="stats-counting" class="muted fine"></span>
+        </header>
+        <p class="card-lead">
+          How many, never who or what. Messages are counted without being read.
+        </p>
+        <div class="table-wrap">
+          <table id="stats-activity" class="table">
+            <thead><tr><th></th><th>Today</th><th>7 days</th><th>30 days</th><th>All time</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h3 class="chart-title">Messages, day by day</h3>
+        <div class="chart" id="stats-activity-chart"></div>
+        <details class="chart-table">
+          <summary>Every day as a table</summary>
+          <div class="table-wrap">
+            <table id="stats-days" class="table">
+              <thead>
+                <tr><th>Day</th><th>Messages</th><th>Commands</th><th>Buttons</th><th>Forms</th><th>Joins</th><th>Leaves</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+        <h3 class="chart-title">Most used commands</h3>
+        <div class="table-wrap">
+          <table id="stats-commands" class="table">
+            <thead><tr><th>Command</th><th>7 days</th><th>All time</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="stats-commands-empty" class="empty" hidden>No commands used since counting began.</p>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>The server PC</h2>
+        </header>
+        <div class="stat-grid" id="stats-machine"></div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Stored</h2>
+          <span id="stats-data-read" class="muted fine"></span>
+        </header>
+        <div class="stat-grid" id="stats-records"></div>
+        <div class="table-wrap">
+          <table id="stats-data" class="table">
+            <thead><tr><th>In the data folder</th><th>Size</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Health</h2>
+        </header>
+        <div class="stat-grid" id="stats-health"></div>
+        <h3 class="chart-title">Latest errors</h3>
+        <div id="stats-errors" class="feed"></div>
+        <p id="stats-errors-empty" class="empty" hidden>No errors since the bot started.</p>
+      </article>
+
+      <article class="card">
+        <header class="card-head">
+          <h2>Versions</h2>
+        </header>
+        <div class="table-wrap">
+          <table id="stats-versions" class="table">
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+  </main>
+</div>
+
+<!-- One dialog, filled in by app.js for whichever ticket, application or
+     member of staff was selected. -->
+<dialog id="detail" class="dialog">
+  <header class="dialog-head">
+    <h2 id="detail-title"></h2>
+    <button id="detail-close" type="button" class="btn btn-ghost btn-sm">Close</button>
+  </header>
+  <div id="detail-body" class="dialog-body"></div>
+</dialog>
+
+<div id="toasts" class="toasts" popover="manual" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
