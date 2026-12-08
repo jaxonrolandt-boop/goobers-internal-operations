@@ -7012,6 +7012,247 @@ def test_security_panel() -> None:
         bot.done()
 
 
+class _BrandAsset:
+    """A picture as discord.py hands one over: sized, then read."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data, self.sizes = data, []
+
+    def with_size(self, size: int):
+        self.sizes.append(size)
+        return self
+
+    async def read(self) -> bytes:
+        return self.data
+
+
+def test_branding_panel() -> None:
+    """The bot's name, picture and banner in each server, through the panel."""
+    print("the bot's name and look in each server")
+    import socket
+    from types import SimpleNamespace
+
+    import discord
+    from aiohttp import ClientSession
+
+    from core.security import hash_secret
+    from panel import branding
+    from panel.server import Panel, area_for_path
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    GIF = b"GIF89a" + b"\x01" * 64
+    JPEG = b"\xff\xd8\xff\xe0" + b"\x02" * 64
+    WEBP = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x03" * 64
+
+    # ---- the plain checks
+    check("PNG, JPEG, GIF and WebP are told apart by their first bytes",
+          [branding.image_type(x) for x in (PNG, JPEG, GIF, WEBP)]
+          == ["image/png", "image/jpeg", "image/gif", "image/webp"])
+    check("and anything else is not an image, whatever it is called",
+          branding.image_type(b"<svg onload=alert(1)>") is None and branding.image_type(b"") is None
+          and branding.image_type(b"RIFF\x00\x00\x00\x00WAVE") is None)
+    check("a picture goes to the panel as a data: URL, which its rules allow",
+          branding.data_url(PNG).startswith("data:image/png;base64,") and branding.data_url(b"text") is None
+          and branding.data_url(None) is None)
+    check("a name is 32 characters at most, on one line",
+          branding.nick_problem("x" * 32) is None and branding.nick_problem("x" * 33) is not None
+          and branding.nick_problem("two\nlines") is not None and branding.nick_problem("") is None)
+    check("its endpoints belong to the Settings area",
+          area_for_path("/api/branding") == "settings" and area_for_path("/api/branding/image") == "settings")
+
+    # ---- through the panel
+    PASSWORD = "a long test password 123"
+    LIMITED = "770000000000000002"
+    guild = _SecGuild()
+    bot = _SecBot(guild)
+    bot.user = SimpleNamespace(id=SEC_BOT, name="Goobers", global_name=None, display_avatar=_BrandAsset(JPEG))
+    me = guild.me
+    me.nick, me.guild_avatar, me.guild_banner = None, None, None
+    edits: list = []
+    trouble: dict = {"next": None, "slow": False}
+
+    async def edit(**changes):
+        edits.append(changes)
+        if trouble["slow"]:
+            await asyncio.sleep(5)
+        if trouble["next"] is not None:
+            exc, trouble["next"] = trouble["next"], None
+            raise exc
+        if "nick" in changes:
+            me.nick = changes["nick"]
+        for kind in ("avatar", "banner"):
+            if kind in changes:
+                setattr(me, f"guild_{kind}", None if changes[kind] is None else _BrandAsset(changes[kind]))
+        return me
+
+    me.edit = edit
+    bot.cfg.set("panel.password_hash", hash_secret(PASSWORD))
+    bot.cfg.set("guild_id", str(guild.id))
+    bot.cfg.set("owner_ids", [str(SEC_OWNER)])
+    bot.cfg.set("panel.discord_user_ids", [str(SEC_OWNER), LIMITED])
+    bot.cfg.set("panel.user_areas", {LIMITED: ["overview"]})
+    bot.cfg.set("panel.host", "127.0.0.1")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        bot.cfg.set("panel.port", probe.getsockname()[1])
+    bot.cfg.save()
+    panel = Panel(bot)
+    base = f"http://127.0.0.1:{bot.cfg.get('panel.port')}"
+    g = f"guild={guild.id}"
+    real_limit, real_timeout = branding.IMAGE_MAX, branding.DISCORD_TIMEOUT
+
+    def http_error(status: int, text: str):
+        return discord.HTTPException(SimpleNamespace(status=status, reason="refused"), text)
+
+    async def run() -> None:
+        await panel.start()
+        try:
+            async with ClientSession() as http:
+                async def call(method, path, headers=None, body=None, data=None):
+                    async with http.request(method, f"{base}{path}", headers=headers or {},
+                                            json=body, data=data) as r:
+                        try:
+                            return r.status, await r.json()
+                        except Exception:  # noqa: BLE001 - an error page is not JSON
+                            return r.status, {}
+
+                status, _ = await call("GET", f"/api/branding?{g}")
+                check("nothing about the bot's look without signing in", status == 401)
+                status, body = await call("POST", "/api/login", body={"password": PASSWORD})
+                web = {"Authorization": f"Bearer {body.get('token')}"}
+
+                status, body = await call("GET", f"/api/branding?{g}", web)
+                check("the card says what the server sees: the account's name and picture to start with",
+                      status == 200 and body["nick"] == "" and body["account"]["name"] == "Goobers"
+                      and body["account"]["avatar"].startswith("data:image/jpeg;base64,")
+                      and body["avatar"] is None and body["banner"] is None
+                      and body["has_avatar"] is False and body["can_rename"] is True
+                      and body["limits"] == {"nick": 32, "image_bytes": branding.IMAGE_MAX})
+                status, body = await call("GET", "/api/branding?guild=123456789012345678", web)
+                check("a server the bot is not in is refused", status == 400)
+
+                # The name
+                status, body = await call("POST", "/api/branding/name", web,
+                                          {"guild_id": str(guild.id), "nick": "  Helpdesk  "})
+                check("a name is set in this server, trimmed",
+                      status == 200 and me.nick == "Helpdesk" and body["nick"] == "Helpdesk"
+                      and edits[-1]["nick"] == "Helpdesk" and "control panel" in edits[-1]["reason"])
+                count = len(edits)
+                for bad in ("x" * 33, "two\nlines", 42, ["Helpdesk"]):
+                    status, body = await call("POST", "/api/branding/name", web,
+                                              {"guild_id": str(guild.id), "nick": bad})
+                    check(f"a name like {str(bad)[:12]!r} is refused before Discord is asked",
+                          status == 400 and len(edits) == count and me.nick == "Helpdesk")
+                status, body = await call("POST", "/api/branding/name", web, {"guild_id": str(guild.id), "nick": ""})
+                check("an empty name goes back to the account's own",
+                      status == 200 and edits[-1]["nick"] is None and me.nick is None and body["nick"] == "")
+
+                me.guild_permissions = discord.Permissions(0)
+                status, body = await call("GET", f"/api/branding?{g}", web)
+                check("without Change Nickname the card knows", status == 200 and body["can_rename"] is False)
+                count = len(edits)
+                status, body = await call("POST", "/api/branding/name", web,
+                                          {"guild_id": str(guild.id), "nick": "Helpdesk"})
+                check("and the name is refused with the fix, Discord not asked",
+                      status == 403 and "Change Nickname" in body.get("error", "") and len(edits) == count)
+                me.guild_permissions = discord.Permissions(administrator=True)
+                trouble["next"] = _sec_refusal(403)
+                status, body = await call("POST", "/api/branding/name", web,
+                                          {"guild_id": str(guild.id), "nick": "Helpdesk"})
+                check("Discord refusing a name says how to fix it", status == 403
+                      and "Change Nickname" in body.get("error", "") and me.nick is None)
+
+                # The picture and the banner, sent as the file itself
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=PNG)
+                check("a picture is sent to Discord as it is, and shown back",
+                      status == 200 and edits[-1]["avatar"] == PNG and body["has_avatar"] is True
+                      and body["avatar"] == branding.data_url(PNG) and me.guild_avatar.sizes == [256])
+                status, body = await call("POST", f"/api/branding/image?kind=banner&{g}", web, data=GIF)
+                check("so is a banner, and a GIF stays a GIF",
+                      status == 200 and edits[-1]["banner"] == GIF and body["banner"].startswith("data:image/gif"))
+                count = len(edits)
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=b"<html>hi</html>")
+                check("something that is not a picture is refused", status == 400 and len(edits) == count)
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=b"")
+                check("so is nothing at all", status == 400 and len(edits) == count)
+                status, body = await call("POST", f"/api/branding/image?kind=face&{g}", web, data=PNG)
+                check("and a kind that is neither", status == 400 and len(edits) == count)
+                branding.IMAGE_MAX = 1000
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web,
+                                          data=PNG + b"\x00" * 1000)
+                check("one over the limit is refused by its declared size", status == 413 and len(edits) == count)
+
+                async def trickle():
+                    yield PNG
+                    for _ in range(20):
+                        yield b"\x00" * 100
+
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=trickle())
+                check("and by counting, when it does not say how big it is", status == 413 and len(edits) == count)
+                branding.IMAGE_MAX = real_limit
+
+                status, body = await call("POST", "/api/branding/reset", web, {"guild_id": str(guild.id), "kind": "avatar"})
+                check("the picture goes back to the account's own",
+                      status == 200 and edits[-1] == {"avatar": None, "reason": edits[-1]["reason"]}
+                      and body["has_avatar"] is False and body["avatar"] is None and body["has_banner"] is True)
+                status, body = await call("POST", "/api/branding/reset", web, {"guild_id": str(guild.id), "kind": "banner"})
+                check("and the banner comes off", status == 200 and body["has_banner"] is False)
+                status, body = await call("POST", "/api/branding/reset", web, {"guild_id": str(guild.id), "kind": "nick"})
+                check("reset takes a picture or a banner, nothing else", status == 400)
+
+                # When Discord says no, or says nothing
+                trouble["next"] = http_error(429, "You are being rate limited.")
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=PNG)
+                check("Discord limiting changes says to wait", status == 429 and "few minutes" in body.get("error", ""))
+                trouble["next"] = http_error(400, "Invalid Form Body\nIn avatar: File cannot be larger than 10240.0 kb.")
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=PNG)
+                check("and any other refusal says what Discord said, on one line",
+                      status == 502 and "File cannot be larger" in body.get("error", "") and "\n" not in body["error"])
+                branding.DISCORD_TIMEOUT = 0.2
+                trouble["slow"] = True
+                status, body = await call("POST", f"/api/branding/image?kind=avatar&{g}", web, data=PNG)
+                check("Discord taking too long is not waited on forever", status == 504)
+                trouble["slow"] = False
+                branding.DISCORD_TIMEOUT = real_timeout
+                check("a picture Discord refused is not shown as set", me.guild_avatar is None)
+
+                events = [e for e in bot.audit.tail(200) if e["event"] == "panel.branding"]
+                check("every change is in the audit log, and only the ones that went through",
+                      [e["what"] for e in events] == ["name", "name", "avatar", "banner", "avatar", "banner"]
+                      and events[0]["change"] == "name set to Helpdesk")
+
+                # Settings is the area it belongs to
+                bot.cfg.set("panel.require_discord", True)
+                grant = panel._oauth_grants.issue(id=LIMITED, name="limited")
+                status, body = await call("POST", "/api/login", body={"password": PASSWORD, "auth": grant})
+                limited = {"Authorization": f"Bearer {body.get('token')}"}
+                count = len(edits)
+                status, _ = await call("GET", f"/api/branding?{g}", limited)
+                check("an account without Settings cannot see the bot's look", status == 403)
+                status, _ = await call("POST", "/api/branding/name", limited, {"guild_id": str(guild.id), "nick": "Mine"})
+                status2, _ = await call("POST", f"/api/branding/image?kind=avatar&{g}", limited, data=PNG)
+                check("or change it", status == 403 and status2 == 403 and len(edits) == count)
+                bot.cfg.set("panel.require_discord", False)
+
+                guild.me = None
+                status, body = await call("GET", f"/api/branding?{g}", web)
+                check("while the bot cannot see itself in a server, it says so", status == 409)
+                guild.me = me
+        finally:
+            branding.IMAGE_MAX, branding.DISCORD_TIMEOUT = real_limit, real_timeout
+            await panel.stop()
+
+    try:
+        asyncio.run(run())
+    finally:
+        bot.done()
+
+    static = Path(__file__).resolve().parent / "panel" / "static"
+    script = (static / "app.js").read_text(encoding="utf-8")
+    check("the panel sends a picture as the file itself, with the server in the address",
+          'if (method === "GET" || raw)' in script and "body: raw ||" in script)
+
+
 def test_updater() -> None:
     """The one-click updater, on stand-in folders. Nothing here touches the
     folder this test runs from, and nothing here starts or stops a process."""
@@ -8060,6 +8301,7 @@ def main() -> int:
         test_server_log,
         test_layout_snapshots,
         test_security_panel,
+        test_branding_panel,
     }
     for test in (
         test_security,
@@ -8097,6 +8339,7 @@ def main() -> int:
         test_server_log,
         test_layout_snapshots,
         test_security_panel,
+        test_branding_panel,
         test_stats,
         test_updater,
         test_updates_from_github,

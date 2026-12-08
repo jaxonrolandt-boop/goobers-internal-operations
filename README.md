@@ -140,11 +140,12 @@ Use **OAuth2 → URL Generator** in the Developer Portal. Scopes: `bot` and
 | View Audit Log | the anti-nuke and the server log |
 | Kick Members | kicking raiders, and kicking a bot that nukes |
 | Manage Server | pausing invites during a lockdown |
+| Change Nickname | giving the bot its own name in a server |
 
 Or skip the generator and use this, which is the same set as a link:
 
 ```
-https://discord.com/oauth2/authorize?client_id=<your application id>&scope=bot+applications.commands&permissions=361045814450
+https://discord.com/oauth2/authorize?client_id=<your application id>&scope=bot+applications.commands&permissions=361112923314
 ```
 
 Already invited? You do not need to invite it again: give the bot's role the
@@ -500,6 +501,27 @@ Some consequences worth knowing:
 To add a test server: invite the bot to it with the same invite link, and it
 appears in the switcher. Configure it there. Nothing you do to it can reach
 your main server.
+
+### The bot's name and look in each server
+
+The **Settings** tab starts with *The bot in this server*: the name, picture
+and banner the bot goes by in the selected server. Each server keeps its own,
+so the same bot can be one name and face in one server and another in the
+next. Pick a server in the switcher to change that one.
+
+- **Name**: 32 characters at most. *Use the default name* goes back to the
+  account's own. Needs **Change Nickname** on the bot's role; the card says so
+  when it is missing.
+- **Picture** and **banner**: PNG, JPEG, GIF or WebP, 8 MB at most, sent to
+  Discord as soon as one is picked. A GIF moves. About 600 by 240 suits the
+  banner. *Use the default picture* and *Remove the banner* undo them.
+- **Discord keeps all of it**, so nothing is written to `config.json`, and a
+  restore from a backup leaves it as it is.
+- The account's own name and picture, which every server without its own
+  shows, are changed in the Developer Portal, under **Bot**.
+- Discord limits how often a profile can change. If it says to wait, try
+  again in a few minutes.
+- Every change goes in the audit log, with who made it.
 
 ### Settings changed outside the panel
 
@@ -1839,6 +1861,7 @@ panel/
   server.py         aiohttp app, loopback only
   owner.py          the owner window's own tools, refused to every web sign-in
   security.py       the Security tab's own endpoints
+  branding.py       the bot's name, picture and banner in each server
   static/           the UI
 data/               db, audit log, archives, transcripts, backups, bot.log,
                     tray.log, update.log, layout snapshots, the heartbeat,

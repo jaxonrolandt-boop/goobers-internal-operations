@@ -47,6 +47,7 @@ from core.security import AttemptLimiter, hash_secret, new_token, verify_secret
 from panel.owner import OPEN_PATHS as CONSOLE_OPEN_PATHS
 from panel.owner import PREFIX as CONSOLE_PREFIX
 from panel.owner import OwnerConsole
+from panel.branding import BrandingPanel
 from panel.security import SecurityPanel
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -208,6 +209,8 @@ AREA_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/applications", "applications"),
     ("/api/staff", "staff"),
     ("/api/security", "security"),
+    # The bot's name and look in a server: the Settings tab's.
+    ("/api/branding", "settings"),
 )
 
 
@@ -291,6 +294,8 @@ class Panel:
         self.owner = OwnerConsole(self)
         # The Security tab.
         self.security = SecurityPanel(self)
+        # The bot's name and look in each server, on the Settings tab.
+        self.branding = BrandingPanel(self)
 
     # ---- sessions ----
 
@@ -2921,6 +2926,7 @@ class Panel:
         app.router.add_post("/api/staff/report", self.staff_send_report)
         self.owner.add_routes(app)
         self.security.add_routes(app)
+        self.branding.add_routes(app)
         app.router.add_static("/static/", STATIC_DIR, show_index=False)
         return app
 

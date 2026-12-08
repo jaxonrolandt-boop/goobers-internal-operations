@@ -1,3 +1,14 @@
+# Update Log - v1.6.0 - Rebranding
+
+**The bot's look in each server**
+- **Give the bot its own name, picture and banner in each server** - from the control panel, at the top of the Settings tab
+- Every server keeps its own look, so the bot can go by a different name and face in each one
+- Animated GIF pictures work too
+- One click puts the name, picture or banner back to the bot's normal one
+- Every change is written to the audit log, with who made it
+
+---
+
 # Update Log - v1.5.0 - Down Alert Pings
 
 **When the bot goes down**

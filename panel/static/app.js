@@ -222,7 +222,7 @@ function setMsg(el, text, kind) {
   }
 }
 
-async function api(path, { method = "GET", body, quiet = false, again = false } = {}) {
+async function api(path, { method = "GET", body, raw, quiet = false, again = false } = {}) {
   // The selected server rides along on every API call, attached here rather
   // than at ~20 call sites. Doing it in one place is what makes it impossible
   // to add an endpoint that silently acts on whichever server happens to be
@@ -231,7 +231,8 @@ async function api(path, { method = "GET", body, quiet = false, again = false } 
   let url = path;
   let payload = body;
   if (state.serverId && path.startsWith("/api/") && path !== "/api/login") {
-    if (method === "GET") {
+    // A raw upload is the file itself, so the server goes in the query.
+    if (method === "GET" || raw) {
       url += (path.includes("?") ? "&" : "?") + `guild=${encodeURIComponent(state.serverId)}`;
     } else {
       payload = { ...(body || {}), guild_id: state.serverId };
@@ -243,7 +244,8 @@ async function api(path, { method = "GET", body, quiet = false, again = false } 
   const sent = state.token;
   const headers = {};
   if (sent) headers["Authorization"] = `Bearer ${sent}`;
-  if (payload) headers["Content-Type"] = "application/json";
+  if (raw) headers["Content-Type"] = raw.type || "application/octet-stream";
+  else if (payload) headers["Content-Type"] = "application/json";
 
   // quiet: a background poll, which should not light the progress bar.
   if (!quiet) busy(1);
@@ -252,7 +254,7 @@ async function api(path, { method = "GET", body, quiet = false, again = false } 
     res = await fetch(url, {
       method,
       headers,
-      body: payload ? JSON.stringify(payload) : undefined,
+      body: raw || (payload ? JSON.stringify(payload) : undefined),
     });
   } catch (_) {
     // fetch() itself failing means nothing answered at all: the bot is
@@ -275,7 +277,7 @@ async function api(path, { method = "GET", body, quiet = false, again = false } 
     // The owner window signs itself back in. Its session does not outlive
     // the bot, and the bot is restarted from that very window.
     if (!again) {
-      const retry = () => api(path, { method, body, quiet, again: true });
+      const retry = () => api(path, { method, body, raw, quiet, again: true });
       if (state.token && state.token !== sent) return retry();
       const outcome = await resumeWindow();
       if (outcome === "ok") {
@@ -1051,6 +1053,9 @@ async function selectServer(id) {
   await refreshStatus();
   if (maySee("settings") || maySee("wipe") || maySee("security")) await refreshConfig();
   if (state.view === "roles") await refreshRoles();
+  // The bot's name and look are the selected server's own.
+  brandState.data = null;
+  if (state.view === "settings" && maySee("settings")) await refreshBrand({ quiet: true });
   // The queues and the builders belong to the server they were read from.
   await Promise.allSettled([
     maySee("tickets") ? refreshTickets({ builder: true }) : null,
@@ -2590,6 +2595,7 @@ function noteCount(key, badgeId, value) {
 
 /* What each tab fetches when it is opened. */
 function loadView(name) {
+  if (name === "settings") refreshBrand().catch(() => {});
   if (name === "access") refreshUsers().catch(() => {});
   if (name === "roles") refreshRoles().catch(() => {});
   if (name === "tickets") refreshTickets().catch((e) => toast(e.message, "error"));
@@ -2599,6 +2605,107 @@ function loadView(name) {
   if (name === "audit") refreshAudit().catch((e) => toast(e.message, "error"));
   if (name === "owner") refreshOwner().catch((e) => toast(e.message, "error"));
   if (name === "stats") refreshStats().catch((e) => toast(e.message, "error"));
+}
+
+/* --------------------------------------------- the bot in this server */
+
+/* Discord keeps a name, a picture and a banner for the bot in each server,
+   on top of its account's own. These read and change the selected server's.
+   Every picture arrives from the panel as a data: URL, so nothing here is
+   fetched from Discord's servers by the browser. */
+
+const brandState = { data: null };
+
+const BRAND_IMAGES = {
+  avatar: { file: "brand-avatar-file", reset: "brand-avatar-reset", saved: "Picture changed.", cleared: "Back to the account's own picture." },
+  banner: { file: "brand-banner-file", reset: "brand-banner-reset", saved: "Banner changed.", cleared: "Banner removed." },
+};
+
+function renderBrand(data) {
+  brandState.data = data;
+  const account = data.account || {};
+  $("brand-shown").textContent = data.nick || account.name || "The bot";
+  $("brand-account").textContent = data.nick
+    ? `Its account is ${account.name || "unnamed"}`
+    : "Going by its account's own name";
+
+  const picture = data.avatar || account.avatar;
+  $("brand-avatar-img").hidden = !picture;
+  if (picture) $("brand-avatar-img").src = picture;
+  else $("brand-avatar-img").removeAttribute("src");
+  $("brand-banner-img").hidden = !data.banner;
+  if (data.banner) $("brand-banner-img").src = data.banner;
+  else $("brand-banner-img").removeAttribute("src");
+
+  const nick = $("brand-nick");
+  if (document.activeElement !== nick) nick.value = data.nick || "";
+  nick.placeholder = account.name || "";
+  if (data.limits && data.limits.nick) nick.maxLength = data.limits.nick;
+  nick.disabled = !data.can_rename;
+  $("brand-nick-save").disabled = !data.can_rename;
+  $("brand-nick-reset").disabled = !data.can_rename || !data.nick;
+  $("brand-avatar-reset").disabled = !data.has_avatar;
+  $("brand-banner-reset").disabled = !data.has_banner;
+  setMsg(
+    $("brand-state"),
+    data.can_rename
+      ? ""
+      : "The bot cannot change its own name here. Give its role Change Nickname in Server Settings, then Roles. The picture and banner work without it.",
+    "error"
+  );
+}
+
+async function refreshBrand({ quiet = false } = {}) {
+  try {
+    renderBrand(await api("/api/branding", { quiet }));
+  } catch (e) {
+    brandState.data = null;
+    setMsg($("brand-state"), e.message, "error");
+  }
+}
+
+async function brandChange(path, options, done) {
+  setMsg($("brand-msg"), "");
+  try {
+    renderBrand(await api(path, { method: "POST", ...options }));
+    setMsg($("brand-msg"), done, "ok");
+  } catch (e) {
+    setMsg($("brand-msg"), e.message, "error");
+  }
+}
+
+$("brand-nick-save").addEventListener("click", () => {
+  const nick = $("brand-nick").value.trim();
+  brandChange("/api/branding/name", { body: { nick } },
+    nick ? `It goes by ${nick} in this server now.` : "Back to the account's own name.");
+});
+
+$("brand-nick").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") $("brand-nick-save").click();
+});
+
+$("brand-nick-reset").addEventListener("click", () => {
+  $("brand-nick").value = "";
+  brandChange("/api/branding/name", { body: { nick: "" } }, "Back to the account's own name.");
+});
+
+for (const [kind, ids] of Object.entries(BRAND_IMAGES)) {
+  $(ids.file).addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    // Cleared at once, so picking the same file again still counts.
+    event.target.value = "";
+    if (!file) return;
+    const limit = (brandState.data && brandState.data.limits && brandState.data.limits.image_bytes) || 8 * 1024 * 1024;
+    if (file.size > limit) {
+      setMsg($("brand-msg"), `That image is larger than ${Math.round(limit / (1024 * 1024))} MB.`, "error");
+      return;
+    }
+    setMsg($("brand-msg"), "Sending it to Discord...", "ok");
+    brandChange(`/api/branding/image?kind=${kind}`, { raw: file }, ids.saved);
+  });
+  $(ids.reset).addEventListener("click", () => {
+    brandChange("/api/branding/reset", { body: { kind } }, ids.cleared);
+  });
 }
 
 $("stat-grid").addEventListener("click", (event) => {

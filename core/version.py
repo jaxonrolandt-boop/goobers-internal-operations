@@ -8,4 +8,4 @@ missing.
 
 The panel's top bar, the owner window, /ping and the updater all show it.
 """
-VERSION = "1.5.0"
+VERSION = "1.6.0"

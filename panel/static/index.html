@@ -374,6 +374,67 @@
 
     <!-- ------------------------------------------------------- settings -->
     <section class="view" data-view="settings" hidden>
+      <!-- The bot's own name and look in the selected server, and nowhere
+           else. Discord holds it; nothing is kept in config.json. -->
+      <article class="card" id="brand-card">
+        <header class="card-head">
+          <h2>The bot in this server</h2>
+          <span class="muted fine">Its name and look here, and nowhere else</span>
+        </header>
+        <p class="card-lead">
+          Give the bot its own name, picture and banner in this server. Every
+          server keeps its own, and anything left on the default shows the
+          bot's account as it is everywhere else.
+        </p>
+        <p id="brand-state" class="alert" hidden></p>
+
+        <div class="brand-preview">
+          <div class="brand-banner-box">
+            <img id="brand-banner-img" class="brand-banner" alt="" hidden>
+          </div>
+          <div class="brand-who">
+            <img id="brand-avatar-img" class="brand-avatar" alt="" hidden>
+            <div class="brand-names">
+              <strong id="brand-shown"></strong>
+              <span id="brand-account" class="fine muted"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="brand-nick">Name in this server</label>
+          <input id="brand-nick" type="text" maxlength="32" autocomplete="off">
+          <span class="field-hint">32 characters at most. Left empty, it goes by its account's name.</span>
+        </div>
+        <div class="btn-row">
+          <button id="brand-nick-save" type="button" class="btn btn-primary">Save name</button>
+          <button id="brand-nick-reset" type="button" class="btn btn-ghost">Use the default name</button>
+        </div>
+
+        <div class="field-grid brand-files">
+          <div class="field">
+            <span class="brand-file-title">Picture</span>
+            <div class="btn-row">
+              <!-- The file box itself is out of sight; its label is the button. -->
+              <input id="brand-avatar-file" class="brand-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp">
+              <label for="brand-avatar-file" class="btn btn-ghost btn-sm">Choose a picture...</label>
+              <button id="brand-avatar-reset" type="button" class="btn btn-ghost btn-sm">Use the default picture</button>
+            </div>
+            <span class="field-hint">PNG, JPEG, GIF or WebP, 8 MB at most. Square works best, and a GIF moves.</span>
+          </div>
+          <div class="field">
+            <span class="brand-file-title">Banner</span>
+            <div class="btn-row">
+              <input id="brand-banner-file" class="brand-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp">
+              <label for="brand-banner-file" class="btn btn-ghost btn-sm">Choose a banner...</label>
+              <button id="brand-banner-reset" type="button" class="btn btn-ghost btn-sm">Remove the banner</button>
+            </div>
+            <span class="field-hint">Across the top of its profile. About 600 by 240 works best.</span>
+          </div>
+        </div>
+        <p id="brand-msg" class="alert" hidden></p>
+      </article>
+
       <article class="card">
         <header class="card-head">
           <h2>Settings</h2>

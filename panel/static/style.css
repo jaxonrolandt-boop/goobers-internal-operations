@@ -2193,3 +2193,48 @@ input.search {
 .tab.is-dragging { opacity: 0.45; }
 .tabs.is-drop { background: var(--accent-soft); box-shadow: inset 0 -2px 0 var(--accent); }
 .tabs-putback { flex: none; align-self: center; margin-left: auto; }
+
+/* ------------------------------------------- the bot in this server */
+
+/* Roughly how Discord shows a profile: the banner, with the picture over
+   its lower edge and the name beside it. */
+.brand-preview {
+  max-width: 440px;
+  margin: 4px 0 var(--gap);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.brand-banner-box { height: 132px; background: var(--accent-soft); }
+.brand-banner { display: block; width: 100%; height: 132px; object-fit: cover; }
+.brand-who {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: -40px;
+  padding: 0 16px 14px;
+}
+.brand-avatar {
+  flex: none;
+  width: 84px;
+  height: 84px;
+  border: 4px solid var(--surface-2);
+  border-radius: 50%;
+  background: var(--surface);
+  object-fit: cover;
+}
+.brand-names { display: flex; flex-direction: column; min-width: 0; padding-bottom: 6px; }
+.brand-names strong { font-size: 1.05rem; overflow-wrap: anywhere; }
+.brand-files { margin-top: var(--gap); }
+.brand-file-title { color: var(--text-dim); font-size: 0.8rem; font-weight: 550; }
+/* Out of sight but still there: the label opens it, and it can still take
+   the keyboard's focus, which then shows on the label. */
+.brand-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+.brand-file:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
