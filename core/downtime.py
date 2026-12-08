@@ -81,14 +81,25 @@ def alert_channel_id(cfg: Any) -> int | None:
     return None
 
 
-def alert_role_ids(cfg: Any) -> list[int]:
+def _role_ids(raw: Any) -> list[int]:
     out: list[int] = []
-    for raw in cfg.get("security.alert_role_ids") or []:
+    for item in raw if isinstance(raw, list) else []:
         try:
-            out.append(int(raw))
+            out.append(int(item))
         except (TypeError, ValueError):
             continue
     return out
+
+
+def alert_role_ids(cfg: Any) -> list[int]:
+    return _role_ids(cfg.get("security.alert_role_ids"))
+
+
+def down_role_ids(cfg: Any) -> list[int]:
+    """Who is pinged when the bot goes down: the roles chosen for that, or
+    the same roles as any other alert when none were. Empty pings the
+    server owner."""
+    return _role_ids(cfg.get("security.down_alert_role_ids")) or alert_role_ids(cfg)
 
 
 # ---- the heartbeat ----
@@ -388,7 +399,7 @@ class Watch:
             mentions: dict[str, Any] = {"parse": []}
             prefix = ""
             if ping:
-                roles = alert_role_ids(gcfg)
+                roles = down_role_ids(gcfg)
                 owner = str(owners.get(str(guild_id)) or "")
                 if roles:
                     mentions["roles"] = [str(r) for r in roles]

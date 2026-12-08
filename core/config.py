@@ -307,6 +307,9 @@ GUILD_DEFAULTS: dict[str, Any] = {
         "alert_channel_id": None,
         # Pinged on an alert. Empty pings the server owner.
         "alert_role_ids": [],
+        # Pinged when the bot goes down. Empty pings the alert roles above,
+        # or the server owner when there are none of those either.
+        "down_alert_role_ids": [],
         # Never acted on by the anti-nuke: other moderation bots, and anybody
         # trusted completely. The server owner never is, whatever this says.
         "trusted_user_ids": [],
@@ -355,6 +358,7 @@ GUILD_SCOPED_PATHS = frozenset(
         "security.nuke_enabled",
         "security.alert_channel_id",
         "security.alert_role_ids",
+        "security.down_alert_role_ids",
         "security.trusted_user_ids",
         "logs.channel_id",
     }
@@ -505,6 +509,7 @@ ID_LIST_PATHS = frozenset(
         "staff.role_ids",
         "staff.manager_role_ids",
         "security.alert_role_ids",
+        "security.down_alert_role_ids",
         "security.trusted_user_ids",
     }
 )

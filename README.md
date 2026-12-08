@@ -1331,6 +1331,11 @@ and once more when it is back. A restart or an update takes less than 3
 minutes, so neither is mentioned. *Say so when the bot is down* turns all of
 it off.
 
+The "down" message pings the roles ticked under *Roles to ping when the bot is
+down*, set for each server. With none ticked it pings the same roles as any
+other alert (*Roles to ping on an alert*), or the server owner when those are
+empty too. The "back" message pings nobody.
+
 **While the PC itself is off, nothing can be said**: there is nothing left
 running to say it. When the PC is back and the bot is up again, it posts how
 long it was offline. Knowing the moment the PC dies takes something running

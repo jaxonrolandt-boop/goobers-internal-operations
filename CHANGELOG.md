@@ -1,3 +1,12 @@
+# Update Log - v1.5.0 - Down Alert Pings
+
+**When the bot goes down**
+- **Choose who gets pinged** - pick the roles to ping when the bot goes offline, separately for each server, in the control panel under Security, then Alerts
+- With none picked it pings the same roles as other security alerts, or the server owner, like before
+- The "back online" message still pings nobody
+
+---
+
 # Update Log - v1.4.2 - Open Source
 
 **The bot is now open source**

@@ -6287,6 +6287,13 @@ def test_guard_and_down_alerts() -> None:
         check("with alert roles it pings those instead",
               text == "<@&720000000000000001>" and mentions.users is False
               and [r.id for r in mentions.roles] == [720000000000000001])
+        check("the down alert pings the alert roles when it has none of its own",
+              downtime.down_role_ids(gcfg) == [720000000000000001])
+        gcfg.set("security.down_alert_role_ids", ["720000000000000002", "nonsense", None])
+        check("and its own roles when it has them, skipping anything that is not an id",
+              downtime.down_role_ids(gcfg) == [720000000000000002])
+        check("which leaves every other alert pinging the alert roles",
+              guard.alert_ping(gcfg, SEC_OWNER)[0] == "<@&720000000000000001>")
         check("an alert falls back to the log channel", guard.alert_channel_id(gcfg) is None)
         gcfg.set("log_channel_id", "720000000000000009")
         check("when there is one", guard.alert_channel_id(gcfg) == 720000000000000009)
@@ -6407,6 +6414,40 @@ def test_guard_and_down_alerts() -> None:
         after_quit = downtime.Watch(root, send=send, token=lambda: "the-token", clock=lambda: clock[0])
         check("and the next tray says when it is back",
               after_quit.tick(True) == "said back" and "The bot is back" in sent[-1][2])
+
+        # Roles chosen for the down alert are pinged, and only those.
+        cfg = Config(root / "config.json")
+        cfg.for_guild(SEC_GUILD).set("security.alert_role_ids", ["720000000000000001"])
+        cfg.for_guild(SEC_GUILD).set("security.down_alert_role_ids",
+                                     ["720000000000000002", "720000000000000003"])
+        cfg.save()
+        clock[0] += 60
+        beat(clock[0])
+        after_quit.tick(True)
+        clock[0] += 3 * 60 + 1
+        count = len(sent)
+        check("the down alert pings the roles chosen for it, and nobody else",
+              after_quit.tick(False) == "said down" and len(sent) == count + 1
+              and sent[-1][2].startswith("<@&720000000000000002> <@&720000000000000003> ")
+              and "720000000000000001" not in sent[-1][2] and f"<@{SEC_OWNER}>" not in sent[-1][2]
+              and sent[-1][3] == {"parse": [], "roles": ["720000000000000002", "720000000000000003"]})
+        clock[0] += 60
+        beat(clock[0])
+        check("and the back message still pings nobody",
+              after_quit.tick(True) == "said back" and "<@" not in sent[-1][2] and sent[-1][3] == {"parse": []})
+        cfg = Config(root / "config.json")
+        cfg.for_guild(SEC_GUILD).set("security.down_alert_role_ids", [])
+        cfg.save()
+        clock[0] += 60
+        beat(clock[0])
+        after_quit.tick(True)
+        clock[0] += 3 * 60 + 1
+        check("with none chosen it falls back to the alert roles",
+              after_quit.tick(False) == "said down" and sent[-1][2].startswith("<@&720000000000000001> ")
+              and sent[-1][3] == {"parse": [], "roles": ["720000000000000001"]})
+        clock[0] += 60
+        beat(clock[0])
+        after_quit.tick(True)
 
         # No token, no alert channel, or switched off: nothing is sent.
         bare = downtime.Watch(root, send=send, token=lambda: "", clock=lambda: clock[0])

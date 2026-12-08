@@ -160,6 +160,7 @@ const FIELDS = [
   { tab: "security", group: "Alerts", path: "security.alert_role_ids", label: "Roles to ping on an alert", type: "roles", scope: "server", hint: "None ticked pings the server owner." },
   { tab: "security", group: "Alerts", path: "security.down_alerts", label: "Say so when the bot is down", type: "bool", hint: "Said by the tray icon on the server PC, which keeps running when the bot does not." },
   { tab: "security", group: "Alerts", path: "security.down_alert_minutes", label: "Minutes down before saying so", type: "number", hint: "Shorter outages, such as a restart or an update, are not mentioned." },
+  { tab: "security", group: "Alerts", path: "security.down_alert_role_ids", label: "Roles to ping when the bot is down", type: "roles", scope: "server", hint: "None ticked pings the roles chosen for an alert, or the server owner. Nobody is pinged when it is back." },
 
   { tab: "security", group: "Anti-raid", path: "security.raid_enabled", label: "Lock the server down when a raid starts", type: "bool", scope: "server", hint: "Needs the Server Members intent, or the bot never sees anyone join." },
   { tab: "security", group: "Anti-raid", path: "security.raid_joins", label: "This many people joining...", type: "number" },
