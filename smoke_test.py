@@ -5996,6 +5996,7 @@ class _SecMember:
         self.mention = f"<@{uid}>"
         self.joined_at = None
         self.kicked = False
+        self.timed_out_until = None
         self.created_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_old)
         self.display_avatar = SimpleNamespace(url="https://cdn.discordapp.com/embed/avatars/0.png")
         guild._members[self.id] = self
@@ -6016,6 +6017,15 @@ class _SecMember:
     async def kick(self, reason=None) -> None:
         self.kicked = True
         self.guild._members.pop(self.id, None)
+
+    async def timeout(self, until, /, *, reason=None) -> None:
+        import datetime
+
+        if getattr(self, "refuse_timeout", False) or self.guild_permissions.administrator:
+            raise _sec_refusal()
+        if isinstance(until, datetime.timedelta):
+            until = datetime.datetime.now(datetime.timezone.utc) + until
+        self.timed_out_until = until
 
 
 class _SecChannel:
@@ -6187,10 +6197,29 @@ class _SecBot:
         self.members_intent = True
         self.latency = 0.0
         self.cogs: dict = {}
+        self.dms: dict = {}
         self.cfg.ensure_guild(guild.id, guild.name)
 
     def get_guild(self, gid):
         return next((g for g in self.guilds if g.id == int(gid)), None)
+
+    def get_user(self, uid):
+        """Somebody to DM. What is sent is kept in self.dms, by user id."""
+        from types import SimpleNamespace
+
+        uid = int(uid)
+        if uid in getattr(self, "dms_refused", ()):
+            async def refuse(**kwargs):
+                raise _sec_refusal()
+            return SimpleNamespace(id=uid, send=refuse)
+
+        async def send(content=None, **kwargs):
+            self.dms.setdefault(uid, []).append(SimpleNamespace(content=content, **kwargs))
+
+        return SimpleNamespace(id=uid, send=send)
+
+    async def fetch_user(self, uid):
+        return self.get_user(uid)
 
     def get_cog(self, name):
         return self.cogs.get(name)
@@ -6273,7 +6302,34 @@ def test_guard_and_down_alerts() -> None:
               and odd["minutes"] == 60)
         check("the anti-nuke's limits, with 0 meaning no limit",
               guard.nuke_settings(cfg)["limits"] == {"channel_deletes": 3, "role_deletes": 3,
-                                                       "bans": 5, "channel_creates": 8})
+                                                       "bans": 5, "channel_creates": 8,
+                                                       "timeouts": 5, "role_removals": 8,
+                                                       "webhooks": 3, "renames": 6, "emoji_deletes": 5})
+        plain = guard.nuke_settings(cfg, hour=3)
+        check("out of the box it times somebody out for a day, DMs the owners and guards Administrator,"
+              " and leaves bots being added alone",
+              plain["timeout_minutes"] == 1440 and plain["dm_owner"] and plain["guard_admin"]
+              and not plain["guard_bots"] and not plain["strict"])
+        cfg.set("security.nuke_timeout_minutes", 10 ** 9)
+        check("a timeout is never longer than Discord allows",
+              guard.nuke_settings(cfg)["timeout_minutes"] == 28 * 24 * 60)
+        cfg.set("security.strict_hours", True)
+        check("the strict hours run from midnight to eight to start with",
+              guard.strict_now(cfg, 0) and guard.strict_now(cfg, 7) and not guard.strict_now(cfg, 8)
+              and not guard.strict_now(cfg, 23))
+        strict = guard.nuke_settings(cfg, hour=3)
+        check("and halve every limit, rounding up, never to 0",
+              strict["strict"] and strict["limits"]["channel_deletes"] == 2 and strict["limits"]["bans"] == 3
+              and strict["limits"]["webhooks"] == 2 and guard.strict_limit(1) == 1 and guard.strict_limit(0) == 0)
+        cfg.set("security.strict_from_hour", 22)
+        cfg.set("security.strict_to_hour", 7)
+        check("hours that run through midnight",
+              guard.strict_now(cfg, 23) and guard.strict_now(cfg, 2) and not guard.strict_now(cfg, 12)
+              and not guard.strict_now(cfg, 7))
+        cfg.set("security.strict_to_hour", 22)
+        check("the same hour twice means all day", guard.strict_now(cfg, 12) and guard.strict_now(cfg, 3))
+        cfg.set("security.strict_hours", False)
+        check("and switched off, never", not guard.strict_now(cfg, 23))
         cfg.ensure_guild(SEC_GUILD, "Test")
         gcfg = cfg.for_guild(SEC_GUILD)
         check("both protections start switched off in a new server",
@@ -6304,7 +6360,51 @@ def test_guard_and_down_alerts() -> None:
         check("every anti-nuke action belongs to one check",
               guard.NUKE_ACTIONS == {"channel_delete": "channel_deletes", "role_delete": "role_deletes",
                                      "ban": "bans", "kick": "bans", "member_prune": "bans",
-                                     "channel_create": "channel_creates"})
+                                     "channel_create": "channel_creates", "member_update": "timeouts",
+                                     "member_role_update": "role_removals", "webhook_create": "webhooks",
+                                     "channel_update": "renames", "role_update": "renames",
+                                     "emoji_delete": "emoji_deletes", "sticker_delete": "emoji_deletes"})
+        check("every check, and every one-off, has words for the alert",
+              set(guard.NUKE_CHECKS) | {"admin_grant", "bot_add", "quarantine"} == set(guard.INCIDENT_WORDS))
+        cfg.set("owner_ids", ["720000000000000007"])
+        check("the people in charge: the owner, the bot's owners and the trusted list",
+              guard.in_charge(gcfg, SEC_OWNER, SEC_OWNER) and guard.in_charge(gcfg, 720000000000000005, SEC_OWNER)
+              and guard.in_charge(gcfg, 720000000000000007, SEC_OWNER)
+              and not guard.in_charge(gcfg, 720000000000000006, SEC_OWNER))
+
+        import datetime
+        mod, victim = 720000000000000010, 720000000000000011
+
+        def entry(action, target=victim, **fields):
+            return _sec_entry(None, action, mod, target=discord.Object(target), **fields)
+
+        until = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
+        check("a timeout of somebody else counts, lifting one does not",
+              guard.nuke_check("member_update", entry("member_update", after={"timed_out_until": until})) == "timeouts"
+              and guard.nuke_check("member_update", entry("member_update", after={"timed_out_until": None})) is None
+              and guard.nuke_check("member_update", entry("member_update", after={"nick": "x"})) is None)
+        role = discord.Object(720000000000000012)
+        check("roles taken off somebody else count; roles given, or dropped by oneself, do not",
+              guard.nuke_check("member_role_update", entry("member_role_update", before={"roles": [role]})) == "role_removals"
+              and guard.nuke_check("member_role_update", entry("member_role_update", after={"roles": [role]})) is None
+              and guard.nuke_check("member_role_update",
+                                   entry("member_role_update", target=mod, before={"roles": [role]})) is None)
+        check("a rename counts, other changes to a channel or role do not",
+              guard.nuke_check("channel_update", entry("channel_update", after={"name": "x"})) == "renames"
+              and guard.nuke_check("role_update", entry("role_update", after={"colour": 1})) is None)
+        admin = discord.Permissions(administrator=True)
+        check("a role given Administrator is dangerous; given Ban Members it is not",
+              guard.dangerous_gained(discord.Permissions.none(), admin, everyone=False) == ["administrator"]
+              and guard.dangerous_gained(0, discord.Permissions(ban_members=True), everyone=False) == [])
+        check("but @everyone given Ban Members or Mention @everyone is",
+              guard.dangerous_gained(0, discord.Permissions(ban_members=True, mention_everyone=True,
+                                                            send_messages=True), everyone=True)
+              == ["ban_members", "mention_everyone"])
+        check("a power the role already had is not counted again",
+              guard.dangerous_gained(admin, admin, everyone=False) == [])
+        check("taking powers away leaves every other permission alone",
+              guard.take_powers(discord.Permissions(administrator=True, send_messages=True).value, ["administrator"])
+              == discord.Permissions(send_messages=True).value)
 
     # ---- the down alert
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -6587,9 +6687,12 @@ def test_raid_and_nuke() -> None:
         check("the alert says who and what, pings, and offers the roles back",
               nuke_alert.content == f"<@{SEC_OWNER}>" and "rogue" in nuke_alert.embed.title
               and [i.custom_id for i in nuke_alert.view.children] == [f"security:restore:{incident['id']}"])
+        check("and they are timed out for a day", rogue.timed_out_until is not None
+              and incident.get("timeout_until") and abs(incident["timeout_until"] - time.time() - 86400) < 5)
         out = await cog.give_roles_back(guild, incident["id"], by="tester")
-        check("one button gives them back", out == {"ok": True, "given": 1, "missing": 0}
-              and mod_role in rogue.roles)
+        check("one button gives them back and lifts the timeout",
+              out == {"ok": True, "given": 1, "missing": 0, "unmuted": True}
+              and mod_role in rogue.roles and rogue.timed_out_until is None)
         check("but only once", (await cog.give_roles_back(guild, incident["id"], by="tester"))["ok"] is False)
 
         boss = _SecMember(guild, 742000000000000002, "boss", [mod_role, top_role])
@@ -6657,6 +6760,282 @@ def test_raid_and_nuke() -> None:
     check("/lockdown start, end and status exist, for Manage Server by default",
           group is not None and {c.name for c in group.commands} == {"start", "end", "status"}
           and group.default_permissions is not None and group.default_permissions.manage_guild)
+
+
+def test_rogue_staff() -> None:
+    """Staff gone rogue: muted as well as stripped, kept stopped, Administrator
+    handed out put back, bots added kicked, the strict hours, /quarantine."""
+    print("rogue staff")
+    import datetime
+    import sqlite3
+
+    import discord
+
+    from cogs.security import Security
+    from core.storage import Storage
+
+    guild = _SecGuild()
+    bot = _SecBot(guild)
+    alerts = guild.add_channel("alerts")
+    gcfg = bot.cfg.for_guild(guild.id)
+    gcfg.set("security.alert_channel_id", str(alerts.id))
+    gcfg.set("security.nuke_enabled", True)
+    cog = Security(bot)
+    bot.cogs["Security"] = cog
+    mod_role = guild.add_role("Moderator", 5, discord.Permissions(moderate_members=True, manage_roles=True).value)
+    gcfg.set("staff.role_ids", [str(mod_role.id)])
+    trusted_admin = _SecMember(guild, 770000000000000009, "co-owner", [mod_role])
+    gcfg.set("security.trusted_user_ids", [str(trusted_admin.id)])
+    victims = [_SecMember(guild, 770000000000000100 + n, f"member{n}") for n in range(10)]
+    until = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+
+    def mute(actor, victim):
+        return _sec_entry(guild, "member_update", actor.id, target=victim, after={"timed_out_until": until})
+
+    async def run() -> None:
+        # ---- a moderator timing everybody out at night
+        rogue = _SecMember(guild, 770000000000000001, "rogue-mod", [mod_role])
+        for victim in victims[:4]:
+            await cog.on_audit_log_entry_create(mute(rogue, victim))
+        check("four timeouts in a minute are within the limit", mod_role in rogue.roles)
+        await cog.on_audit_log_entry_create(mute(rogue, victims[4]))
+        incident = bot.store.recent_nuke_incidents(guild.id)[0]
+        check("the fifth has their roles taken and times them out",
+              incident["user_id"] == rogue.id and incident["what"] == "timeouts"
+              and mod_role not in rogue.roles and rogue.timed_out_until is not None
+              and incident["timeout_until"] is not None)
+        alert = alerts.sent[-1]
+        check("the alert says they are timed out, and offers to let them go",
+              "timed out until" in alert.embed.description
+              and [i.custom_id for i in alert.view.children] == [f"security:restore:{incident['id']}"])
+        check("the server owner is DMed a copy, saying which server",
+              len(bot.dms.get(SEC_OWNER, [])) == 1
+              and "Test server" in bot.dms[SEC_OWNER][0].embed.footer.text)
+        note = bot.store.staff_records(guild.id, user_id=rogue.id)
+        check("and it goes on their staff record, as a private note",
+              len(note) == 1 and note[0]["kind"] == "note" and "5 timed out members" in note[0]["detail"]
+              and note[0]["created_label"] == "the anti-nuke")
+
+        # ---- a friend of theirs letting them go
+        friend = _SecMember(guild, 770000000000000002, "friend-mod", [mod_role])
+        await rogue.add_roles(mod_role)
+        await cog.on_audit_log_entry_create(_sec_entry(guild, "member_role_update", friend.id, target=rogue,
+                                                       after={"roles": [mod_role]}))
+        check("roles given back by somebody not in charge are taken off again",
+              mod_role not in rogue.roles and "kept rogue-mod stopped" in alerts.sent[-1].embed.title
+              and mod_role in friend.roles)
+        rogue.timed_out_until = None
+        await cog.on_audit_log_entry_create(_sec_entry(guild, "member_update", friend.id, target=rogue,
+                                                       after={"timed_out_until": None}))
+        check("and a timeout lifted by them is put back, to when it was going to end",
+              rogue.timed_out_until is not None
+              and abs(rogue.timed_out_until.timestamp() - incident["timeout_until"]) < 2)
+        check("only the people in charge may press the button",
+              not cog.in_charge(guild, friend.id) and cog.in_charge(guild, trusted_admin.id)
+              and cog.in_charge(guild, SEC_OWNER))
+
+        # ---- somebody in charge letting them go by hand
+        await rogue.add_roles(mod_role)
+        await cog.on_audit_log_entry_create(_sec_entry(guild, "member_role_update", trusted_admin.id, target=rogue,
+                                                       after={"roles": [mod_role]}))
+        row = bot.store.nuke_incident(incident["id"])
+        check("roles given back by somebody in charge are left, and let them go",
+              mod_role in rogue.roles and row["restored_at"] is not None
+              and "co-owner" in row["restored_by"])
+        check("after which the button says so", (await cog.give_roles_back(guild, incident["id"], by="x"))["ok"] is False)
+
+        # ---- stripping other staff of their roles
+        rogue2 = _SecMember(guild, 770000000000000003, "rogue-two", [mod_role])
+        for victim in victims[:8]:
+            await cog.on_audit_log_entry_create(_sec_entry(guild, "member_role_update", rogue2.id, target=victim,
+                                                           before={"roles": [mod_role]}))
+        check("taking roles off eight members in a minute stops them",
+              bot.store.recent_nuke_incidents(guild.id)[0]["what"] == "role_removals" and mod_role not in rogue2.roles)
+
+        # ---- Administrator handed out
+        helper = guild.add_role("Helper", 3)
+        rogue3 = _SecMember(guild, 770000000000000004, "rogue-three", [mod_role])
+        before = helper.permissions
+        helper.permissions = discord.Permissions(administrator=True, send_messages=True)
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_update", rogue3.id, target=helper,
+            before={"permissions": before}, after={"permissions": helper.permissions}))
+        incident = bot.store.recent_nuke_incidents(guild.id)[0]
+        check("a role given Administrator has it taken back, and keeps everything else",
+              not helper.permissions.administrator and helper.permissions.send_messages)
+        check("and whoever gave it is stopped there and then, the alert saying what was put back",
+              incident["user_id"] == rogue3.id and incident["what"] == "admin_grant" and incident["count"] == 1
+              and mod_role not in rogue3.roles and "took Administrator back off the role Helper" in incident["undone"]
+              and "Administrator back off" in alerts.sent[-1].embed.description)
+
+        everyone = guild.default_role
+        old = everyone.permissions
+        everyone.permissions = discord.Permissions(old.value | discord.Permissions(ban_members=True).value)
+        rogue4 = _SecMember(guild, 770000000000000005, "rogue-four", [mod_role])
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_update", rogue4.id, target=everyone,
+            before={"permissions": old}, after={"permissions": everyone.permissions}))
+        check("@everyone given Ban Members has it taken back",
+              not everyone.permissions.ban_members and everyone.permissions.value == old.value
+              and mod_role not in rogue4.roles)
+
+        boss_role = guild.add_role("Admins", 8, discord.Permissions(administrator=True).value)
+        rogue5 = _SecMember(guild, 770000000000000006, "rogue-five", [mod_role])
+        pal = _SecMember(guild, 770000000000000007, "pal", [boss_role])
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "member_role_update", rogue5.id, target=pal, after={"roles": [boss_role]}))
+        check("a role with Administrator given to somebody is taken back off them",
+              boss_role not in pal.roles and mod_role not in rogue5.roles
+              and bot.store.recent_nuke_incidents(guild.id)[0]["what"] == "admin_grant")
+
+        alerts_before = len(alerts.sent)
+        helper.permissions = discord.Permissions(administrator=True)
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_update", rogue3.id, target=helper,
+            before={"permissions": discord.Permissions.none()}, after={"permissions": helper.permissions}))
+        check("a second grant moments later is put back without raising the alarm again",
+              not helper.permissions.administrator and len(alerts.sent) == alerts_before)
+
+        helper.permissions = discord.Permissions(administrator=True)
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_update", SEC_OWNER, target=helper,
+            before={"permissions": discord.Permissions.none()}, after={"permissions": helper.permissions}))
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_update", trusted_admin.id, target=helper,
+            before={"permissions": discord.Permissions.none()}, after={"permissions": helper.permissions}))
+        check("the owner and the trusted list may hand out Administrator",
+              helper.permissions.administrator and len(alerts.sent) == alerts_before)
+        botrole = guild.add_role("SomeBot", 2, discord.Permissions(administrator=True).value, managed=True)
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_create", rogue6_id := 770000000000000010, target=botrole,
+            after={"permissions": botrole.permissions}))
+        check("a bot's own role, made by Discord as it is invited, is left to the bot-add guard",
+              botrole.permissions.administrator and len(alerts.sent) == alerts_before)
+
+        bot.cfg.set("security.guard_admin_grants", False)
+        helper.permissions = discord.Permissions.none()
+        rogue6 = _SecMember(guild, 770000000000000008, "rogue-six", [mod_role])
+        helper.permissions = discord.Permissions(administrator=True)
+        await cog.on_audit_log_entry_create(_sec_entry(
+            guild, "role_update", rogue6.id, target=helper,
+            before={"permissions": discord.Permissions.none()}, after={"permissions": helper.permissions}))
+        check("with that switched off, nothing is put back", helper.permissions.administrator and mod_role in rogue6.roles)
+        bot.cfg.set("security.guard_admin_grants", True)
+
+        # ---- bots added
+        newbot = _SecMember(guild, 770000000000000020, "nukebot", bot=True)
+        await cog.on_audit_log_entry_create(_sec_entry(guild, "bot_add", rogue6.id, target=newbot))
+        check("out of the box a bot added by staff is left alone", not newbot.kicked)
+        bot.cfg.set("security.guard_bot_adds", True)
+        newbot2 = _SecMember(guild, 770000000000000021, "nukebot2", bot=True)
+        await cog.on_audit_log_entry_create(_sec_entry(guild, "bot_add", rogue6.id, target=newbot2))
+        incident = bot.store.recent_nuke_incidents(guild.id)[0]
+        check("switched on, a bot added by somebody not in charge is kicked as it arrives",
+              newbot2.kicked and incident["what"] == "bot_add" and incident["user_id"] == newbot2.id
+              and incident["action"] == "kicked" and mod_role in rogue6.roles)
+        musicbot = _SecMember(guild, 770000000000000022, "music", bot=True)
+        await cog.on_audit_log_entry_create(_sec_entry(guild, "bot_add", SEC_OWNER, target=musicbot))
+        check("and one the owner adds stays", not musicbot.kicked)
+
+        # ---- the strict hours
+        bot.cfg.set("security.strict_hours", True)
+        bot.cfg.set("security.strict_from_hour", 5)
+        bot.cfg.set("security.strict_to_hour", 5)
+        night = _SecMember(guild, 770000000000000030, "night-owl", [mod_role])
+        for _ in range(2):
+            await cog.on_audit_log_entry_create(_sec_entry(guild, "channel_delete", night.id))
+        check("during the strict hours two deleted channels are enough",
+              mod_role not in night.roles and "strict hours" in alerts.sent[-1].embed.description)
+        bot.cfg.set("security.strict_hours", False)
+
+        # ---- when the bot cannot time somebody out
+        stubborn = _SecMember(guild, 770000000000000031, "stubborn", [mod_role])
+        stubborn.refuse_timeout = True
+        for _ in range(3):
+            await cog.on_audit_log_entry_create(_sec_entry(guild, "channel_delete", stubborn.id))
+        incident = bot.store.recent_nuke_incidents(guild.id)[0]
+        check("a timeout that fails is said, and the roles are still taken",
+              incident["action"] == "stripped" and incident["timeout_until"] is None
+              and "Moderate Members" in (incident["problem"] or ""))
+
+        bot.cfg.set("security.nuke_timeout_minutes", 0)
+        bare = _SecMember(guild, 770000000000000032, "bare")
+        for _ in range(3):
+            await cog.on_audit_log_entry_create(_sec_entry(guild, "channel_delete", bare.id))
+        check("with the timeout set to 0 nobody is timed out",
+              bare.timed_out_until is None and bot.store.recent_nuke_incidents(guild.id)[0]["action"] == "none")
+        bot.cfg.set("security.nuke_timeout_minutes", 1440)
+
+        # ---- /quarantine
+        suspect = _SecMember(guild, 770000000000000040, "suspect", [mod_role])
+        out = await cog.quarantine(guild, suspect, by="owner (1)", reason="acting strange")
+        row = out["incident"]
+        check("quarantining somebody takes their roles and times them out, with the reason",
+              out["ok"] and mod_role not in suspect.roles and suspect.timed_out_until is not None
+              and row["what"] == "quarantine" and "Quarantined" in alerts.sent[-1].embed.title
+              and "acting strange" in alerts.sent[-1].embed.description)
+        check("and goes on their staff record as by whoever did it",
+              bot.store.staff_records(guild.id, user_id=suspect.id)[0]["created_label"] == "owner (1)")
+        check("the people in charge cannot be quarantined",
+              (await cog.quarantine(guild, trusted_admin, by="x", reason=""))["ok"] is False
+              and mod_role in trusted_admin.roles)
+        out = await cog.give_roles_back(guild, row["id"], by="owner")
+        check("letting them go gives everything back",
+              out["ok"] and out["unmuted"] and mod_role in suspect.roles and suspect.timed_out_until is None)
+
+        # ---- DMs
+        dms = len(bot.dms.get(SEC_OWNER, []))
+        bot.cfg.set("security.dm_owner_on_nuke", False)
+        quiet = _SecMember(guild, 770000000000000041, "quiet", [mod_role])
+        for _ in range(3):
+            await cog.on_audit_log_entry_create(_sec_entry(guild, "channel_delete", quiet.id))
+        check("with DMs switched off the owner is not DMed", len(bot.dms.get(SEC_OWNER, [])) == dms)
+        bot.cfg.set("owner_ids", ["770000000000000050", "770000000000000051"])
+        bot.dms_refused = {770000000000000051}
+        reached = await cog.tell_owners(guild, discord.Embed(title="x"))
+        check("the bot's owners are DMed too, and one with DMs closed does not stop the rest",
+              reached == 2 and len(bot.dms.get(770000000000000050, [])) == 1)
+
+        events = {e["event"] for e in bot.audit.tail(400)}
+        check("each of these is in the audit log",
+              {"security.nuke_stopped", "security.hold_kept", "security.hold_released",
+               "security.power_undone", "security.bot_add_stopped", "security.roles_given_back"} <= events)
+        checks = {c["text"] for c in cog.checks(guild)}
+        check("the checks ask for Moderate Members", "The bot has Moderate Members" in checks)
+
+    try:
+        asyncio.run(run())
+    finally:
+        bot.done()
+
+    commands = {c.name: c for c in Security.__cog_app_commands__}
+    command = commands.get("quarantine")
+    check("/quarantine exists, shown to Manage Server by default, and takes a member and a reason",
+          command is not None and command.default_permissions is not None
+          and command.default_permissions.manage_guild
+          and [p.name for p in command.parameters] == ["member", "reason"])
+
+    # ---- a database from before 1.7.0
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        path = Path(tmp) / "bot.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE nuke_incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,"
+                    " user_id INTEGER NOT NULL, user_name TEXT, what TEXT NOT NULL, count INTEGER NOT NULL,"
+                    " at REAL NOT NULL, action TEXT NOT NULL, role_ids TEXT, problem TEXT, restored_at REAL,"
+                    " restored_by TEXT)")
+        old.execute("INSERT INTO nuke_incidents (guild_id, user_id, what, count, at, action, role_ids)"
+                    " VALUES (1, 2, 'bans', 5, 1.0, 'stripped', '[\"3\"]')")
+        old.commit()
+        old.close()
+        store = Storage(path)
+        try:
+            row = store.nuke_incident(1)
+            check("an older database gains the new columns, and keeps its alerts",
+                  row is not None and row["timeout_until"] is None and row["undone"] is None
+                  and row["role_ids"] == [3])
+            check("and an old alert holds nobody past a week", store.held_incident(1, 2, time.time() - 3600) is None)
+        finally:
+            store.close()
 
 
 def test_server_log() -> None:
@@ -8298,6 +8677,7 @@ def main() -> int:
     noisy = {
         test_guard_and_down_alerts,
         test_raid_and_nuke,
+        test_rogue_staff,
         test_server_log,
         test_layout_snapshots,
         test_security_panel,
@@ -8336,6 +8716,7 @@ def main() -> int:
         test_staff_data_erase,
         test_guard_and_down_alerts,
         test_raid_and_nuke,
+        test_rogue_staff,
         test_server_log,
         test_layout_snapshots,
         test_security_panel,

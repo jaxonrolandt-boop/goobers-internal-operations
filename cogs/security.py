@@ -8,13 +8,26 @@ who joined, with buttons to end the lockdown and to kick them. It lifts
 itself after ``security.lockdown_minutes``. /lockdown starts and ends one by
 hand. Seeing members join needs the Server Members intent.
 
-Anti-nuke. Somebody who deletes channels or roles, bans or kicks, or creates
-channels faster than the limits allow -- an admin account that has been
-taken over, or a bot gone wrong -- has every role the bot can reach taken
-off them, which takes their power with it. A bot doing it is kicked as well.
-The roles taken are kept, and one button gives them back. The server owner
-and anybody on the trusted list are only reported, never touched. The
-actions are read from the server's audit log, which needs View Audit Log.
+Anti-nuke. Somebody who deletes channels or roles, bans or kicks, creates
+channels, times members out, takes roles off other members, makes webhooks,
+renames things or deletes emojis faster than the limits allow -- a member of
+staff gone rogue, an admin account that has been taken over, or a bot gone
+wrong -- has every role the bot can reach taken off them, which takes their
+power with it, and is timed out. A bot doing it is kicked instead. During the
+strict hours every limit is halved.
+
+Some things take no run of them. Somebody not in charge giving a role
+Administrator, giving @everyone a dangerous power, or giving somebody a role
+with Administrator has it put back and is stopped there and then; a bot
+added by somebody not in charge can be kicked as it arrives.
+
+Whoever it stops stays stopped: roles given back to them, or their timeout
+lifted, by anybody but the people in charge are undone. The people in charge
+are the server owner, the bot's owners and the trusted list. Only they may
+press the button that lets somebody go, and /quarantine stops somebody by
+hand. They are never acted on themselves, only reported. Every stop is
+DMed to the owners as well as posted, and goes on a staff member's record.
+The actions are read from the server's audit log, which needs View Audit Log.
 
 Both are off until switched on in the panel, per server, because both change
 the server by themselves.
@@ -59,6 +72,7 @@ STAFF_POWERS = (
 )
 # The same alert about the same person is not sent twice within this long.
 ACTED_COOLDOWN = 120.0
+IN_CHARGE_ONLY = "Only the server owner, the bot's owners and the trusted list can do that."
 
 
 def _who(user: Any, user_id: Any) -> str:
@@ -126,10 +140,10 @@ class KickRaidersButton(
 class GiveRolesBackButton(
     discord.ui.DynamicItem[discord.ui.Button], template=r"security:restore:(?P<id>\d{1,18})"
 ):
-    def __init__(self, incident_id: int) -> None:
+    def __init__(self, incident_id: int, label: str = "It was a mistake: give their roles back") -> None:
         super().__init__(
             discord.ui.Button(
-                label="It was a mistake: give their roles back",
+                label=label,
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"security:restore:{incident_id}",
             )
@@ -536,12 +550,27 @@ class Security(commands.Cog):
 
     # ---- anti-nuke ----
 
+    def in_charge(self, guild: discord.Guild, user_id: Any) -> bool:
+        """The server owner, the bot's owners and the trusted list."""
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return False
+        return guard.in_charge(self.cfg.for_guild(guild.id), uid, guild.owner_id)
+
+    def _cooling(self, guild: discord.Guild, actor_id: int, now: float) -> bool:
+        """True if the anti-nuke acted on this person moments ago, so a run of
+        entries already on their way does not raise the alarm again and
+        again. Otherwise notes that it is acting now."""
+        last = self._acted.get((guild.id, actor_id))
+        if last is not None and now - last < ACTED_COOLDOWN:
+            return True
+        self._acted[(guild.id, actor_id)] = now
+        return False
+
     @commands.Cog.listener()
     async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry) -> None:
         action = getattr(entry.action, "name", "")
-        check = guard.NUKE_ACTIONS.get(action)
-        if check is None:
-            return
         guild = entry.guild
         actor_id = entry.user_id
         me = self.bot.user
@@ -549,42 +578,353 @@ class Security(commands.Cog):
             return
         if not self.cfg.for_guild(guild.id).get("security.nuke_enabled"):
             return
+        actor_id = int(actor_id)
         settings = guard.nuke_settings(self.cfg)
+        await self.watch_powers(guild, actor_id, action, entry, settings)
+
+        check = guard.nuke_check(action, entry)
+        if check is None:
+            return
         limit = settings["limits"][check]
         if not limit:
             return
         weight = 1
         if action == "member_prune":
             weight = int(getattr(getattr(entry, "extra", None), "members_removed", 1) or 1)
-        key = (guild.id, int(actor_id), check)
+        key = (guild.id, actor_id, check)
         now = time.time()
         hits = self.actions.add(key, now, settings["window"], weight=weight)
         if len(hits) < limit:
             return
         self.actions.clear(key)
-        last = self._acted.get((guild.id, int(actor_id)))
-        if last is not None and now - last < ACTED_COOLDOWN:
+        if self._cooling(guild, actor_id, now):
             return
-        self._acted[(guild.id, int(actor_id))] = now
-        await self.stop_nuker(guild, int(actor_id), check, len(hits), settings["window"])
+        await self.stop_nuker(guild, actor_id, check, len(hits), settings["window"])
 
-    async def stop_nuker(self, guild: discord.Guild, actor_id: int, check: str, count: int, window: int) -> int:
-        gcfg = self.cfg.for_guild(guild.id)
-        words = guard.NUKE_CHECKS[check][1]
+    # -- the actions one of is enough for --
+
+    async def watch_powers(
+        self, guild: discord.Guild, actor_id: int, action: str, entry: Any, settings: dict[str, Any]
+    ) -> None:
+        """What does not wait for a limit: Administrator handed out, a bot
+        added, and somebody the anti-nuke stopped being let go by somebody
+        not in charge."""
+        if action == "member_role_update":
+            await self._roles_given(guild, actor_id, entry, settings)
+        elif action == "member_update":
+            await self._timeout_lifted(guild, actor_id, entry)
+        elif action in ("role_update", "role_create") and settings["guard_admin"]:
+            await self._role_powers(guild, actor_id, action, entry)
+        elif action == "bot_add" and settings["guard_bots"]:
+            await self._bot_added(guild, actor_id, entry)
+
+    def _release(self, guild: discord.Guild, held: dict[str, Any], actor_id: int, how: str) -> None:
+        """Somebody in charge let a held person go by hand, in Discord."""
+        member = guild.get_member(actor_id)
+        by = f"{member} ({actor_id})" if member is not None else str(actor_id)
+        if self.store.mark_restored(held["id"], f"{by}, {how}"):
+            self.audit.write(
+                "security.hold_released",
+                guild_id=str(guild.id),
+                user_id=str(held["user_id"]),
+                incident=held["id"],
+                by=by,
+                how=how,
+            )
+
+    def _held(self, guild: discord.Guild, user_id: Any) -> dict[str, Any] | None:
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return None
+        return self.store.held_incident(guild.id, uid, time.time() - guard.HOLD_SECONDS)
+
+    async def _roles_given(
+        self, guild: discord.Guild, actor_id: int, entry: Any, settings: dict[str, Any]
+    ) -> None:
+        added = list(getattr(entry.after, "roles", None) or [])
+        target_id = getattr(entry.target, "id", None)
+        if not added or target_id is None:
+            return
+        held = self._held(guild, target_id)
+        if self.in_charge(guild, actor_id):
+            if held is not None:
+                self._release(guild, held, actor_id, "by giving them roles by hand")
+            return
+        if held is not None:
+            await self._keep_held(guild, held, actor_id, roles=added)
+            return
+        if not settings["guard_admin"]:
+            return
+        powerful = [guild.get_role(int(r.id)) for r in added]
+        powerful = [r for r in powerful if r is not None and not r.managed and r.permissions.administrator]
+        if not powerful:
+            return
+        member = await find_member(guild, target_id)
+        names = ", ".join(r.name for r in powerful)
+        undone = None
+        problem = None
+        if member is not None:
+            try:
+                await member.remove_roles(*powerful, reason=clip(f"Anti-nuke: {names} given by {actor_id}, who may not hand out Administrator", 400))
+                undone = f"took {names} back off {_who(member, member.id)}"
+            except discord.HTTPException:
+                problem = f"{names} could not be taken back off them: the bot needs Manage Roles, and a role above it."
+        await self._instant(
+            guild,
+            actor_id,
+            detail=f"gave {_who(member, target_id)} a role with Administrator: {names}",
+            undone=undone,
+            problem=problem,
+        )
+
+    async def _timeout_lifted(self, guild: discord.Guild, actor_id: int, entry: Any) -> None:
+        after = entry.after
+        if not hasattr(after, "timed_out_until") or getattr(after, "timed_out_until", None) is not None:
+            return
+        target_id = getattr(entry.target, "id", None)
+        held = self._held(guild, target_id) if target_id is not None else None
+        if held is None or not held.get("timeout_until") or float(held["timeout_until"]) <= time.time():
+            return
+        if self.in_charge(guild, actor_id):
+            self._release(guild, held, actor_id, "by lifting their timeout by hand")
+            return
+        await self._keep_held(guild, held, actor_id, timeout=True)
+
+    async def _keep_held(
+        self,
+        guild: discord.Guild,
+        held: dict[str, Any],
+        actor_id: int,
+        *,
+        roles: list[Any] = (),  # type: ignore[assignment]
+        timeout: bool = False,
+    ) -> None:
+        """Undo somebody not in charge letting a held person go."""
+        member = await find_member(guild, held["user_id"])
+        if member is None:
+            return
+        actor = guild.get_member(actor_id)
+        reason = clip(
+            f"Anti-nuke: {member} is held until the server owner, the bot's owners or the trusted list "
+            "let them go", 400,
+        )
+        done: list[str] = []
+        problems: list[str] = []
+        if roles:
+            me = guild.me
+            real = [guild.get_role(int(r.id)) for r in roles]
+            real = [r for r in real if r is not None and (me is None or r < me.top_role)]
+            if real:
+                try:
+                    await member.remove_roles(*real, reason=reason)
+                    done.append("took the roles back off them: " + ", ".join(r.name for r in real))
+                except discord.HTTPException:
+                    problems.append("The roles could not be taken back: the bot needs Manage Roles.")
+            if len(real) < len(roles):
+                problems.append("Some of the roles sit at or above the bot's own, and were left on them.")
+            what = "gave roles back to"
+        else:
+            what = "lifted the timeout of"
+        if timeout:
+            until = float(held["timeout_until"])
+            try:
+                await member.timeout(dt.datetime.fromtimestamp(until, dt.timezone.utc), reason=reason)
+                done.append(f"timed them out again, until <t:{int(until)}:f>")
+            except discord.HTTPException:
+                problems.append("They could not be timed out again: the bot needs Moderate Members.")
+        self.audit.write(
+            "security.hold_kept",
+            guild_id=str(guild.id),
+            user_id=str(held["user_id"]),
+            incident=held["id"],
+            by=str(actor_id),
+            undone=bool(done),
+            problem=" ".join(problems) or None,
+        )
+        log.warning("anti-nuke in %s: %s %s %s, who is held; undone", guild.id, actor_id, what, member.id)
+        lines = [
+            f"{_who(actor, actor_id)} {what} {_who(member, member.id)}, whom the anti-nuke stopped "
+            f"<t:{int(held['at'])}:R>.",
+        ]
+        if done:
+            lines.append("The bot " + " and ".join(done) + ".")
+        lines += [f"\N{WARNING SIGN} {p}" for p in problems]
+        lines.append(
+            "Only the server owner, the bot's owners and the trusted list can let somebody the "
+            "anti-nuke stopped go: with the button on its alert, or by doing it themselves."
+        )
+        embed = discord.Embed(
+            title=f"\N{OCTAGONAL SIGN} Anti-nuke: kept {clip(str(member), 100)} stopped",
+            description="\n".join(lines),
+            colour=AMBER,
+        )
+        await self.send_alert(guild, embed)
+        await self.tell_owners(guild, embed)
+
+    async def _role_powers(self, guild: discord.Guild, actor_id: int, action: str, entry: Any) -> None:
+        role_id = getattr(entry.target, "id", None)
+        role = guild.get_role(int(role_id)) if role_id is not None else None
+        after = getattr(entry.after, "permissions", None)
+        # A bot's own role is made by Discord when it is invited, with what
+        # its invite asked for. Bots arriving are guard_bot_adds' business.
+        if role is None or after is None or role.managed:
+            return
+        before = getattr(entry.before, "permissions", None) if action == "role_update" else None
+        everyone = role.is_default()
+        gained = guard.dangerous_gained(before, after, everyone=everyone)
+        if not gained or self.in_charge(guild, actor_id):
+            return
+        label = "@everyone" if everyone else f"the role {role.name}"
+        powers = ", ".join(guard.power_label(p) for p in gained)
+        undone = None
+        problem = None
+        me = guild.me
+        if me is not None and not everyone and role >= me.top_role:
+            problem = (
+                f"{label} sits at or above the bot's own role, so its permissions could not be put "
+                "back. Take " + powers + " off it in Server Settings > Roles."
+            )
+        else:
+            try:
+                await role.edit(
+                    permissions=discord.Permissions(guard.take_powers(role.permissions.value, gained)),
+                    reason=clip(f"Anti-nuke: {powers} given by {actor_id}, who may not hand that out", 400),
+                )
+                undone = f"took {powers} back off {label}"
+            except discord.HTTPException:
+                problem = f"{powers} could not be taken back off {label}: the bot needs Manage Roles."
+        await self._instant(
+            guild,
+            actor_id,
+            detail=f"gave {label} {powers}",
+            undone=undone,
+            problem=problem,
+        )
+
+    async def _instant(
+        self,
+        guild: discord.Guild,
+        actor_id: int,
+        *,
+        detail: str,
+        undone: str | None,
+        problem: str | None,
+    ) -> None:
+        """Stop somebody for one thing they did, once what they did has been
+        put back as far as it could be."""
+        self.audit.write(
+            "security.power_undone",
+            guild_id=str(guild.id),
+            user_id=str(actor_id),
+            what=detail,
+            undone=undone,
+            problem=problem,
+        )
+        if self._cooling(guild, actor_id, time.time()):
+            return
+        await self.stop_nuker(guild, actor_id, "admin_grant", 1, 0, detail=detail, undone=undone, problem=problem)
+
+    async def _bot_added(self, guild: discord.Guild, actor_id: int, entry: Any) -> None:
+        if self.in_charge(guild, actor_id):
+            return
+        bot_id = getattr(entry.target, "id", None)
+        if bot_id is None:
+            return
+        member = await find_member(guild, bot_id)
+        adder = guild.get_member(actor_id)
+        problems: list[str] = []
+        action = "gone"
+        if member is not None:
+            try:
+                await member.kick(reason=clip(f"Anti-nuke: added by {adder or actor_id}, who may not add bots", 400))
+                action = "kicked"
+            except discord.HTTPException:
+                action = "none"
+                problems.append("It could not be kicked: the bot needs Kick Members, and a role above it.")
+        incident_id = self.store.add_nuke_incident(
+            guild_id=guild.id,
+            user_id=int(bot_id),
+            user_name=str(member) if member is not None else None,
+            what="bot_add",
+            count=1,
+            action=action,
+            role_ids=[],
+            problem=" ".join(problems) or None,
+        )
+        self.audit.write(
+            "security.bot_add_stopped",
+            guild_id=str(guild.id),
+            bot_id=str(bot_id),
+            added_by=str(actor_id),
+            incident=incident_id,
+            action=action,
+        )
+        lines = [f"{_who(adder, actor_id)} added the bot {_who(member, bot_id)}."]
+        if action == "kicked":
+            lines.append(
+                "It was kicked: while *Kick bots added by anybody not trusted* is on, only the "
+                "server owner, the bot's owners and the trusted list may add bots."
+            )
+        elif action == "gone":
+            lines.append("It had already left.")
+        lines += [f"\N{WARNING SIGN} {p}" for p in problems]
+        embed = discord.Embed(
+            title=f"\N{OCTAGONAL SIGN} Anti-nuke: a bot was added",
+            description="\n".join(lines),
+            colour=RED,
+        )
+        await self.send_alert(guild, embed)
+        if guard.nuke_settings(self.cfg)["dm_owner"]:
+            await self.tell_owners(guild, embed)
+
+    # -- stopping somebody --
+
+    async def stop_nuker(
+        self,
+        guild: discord.Guild,
+        actor_id: int,
+        check: str,
+        count: int,
+        window: int,
+        *,
+        detail: str | None = None,
+        undone: str | None = None,
+        problem: str | None = None,
+        by: str | None = None,
+    ) -> int:
+        """Take somebody's roles, time them out, and say so.
+
+        ``window`` is the seconds a limit was counted over, or 0 for one
+        thing that was enough on its own. ``by`` is set when somebody in
+        charge quarantined them by hand.
+        """
+        settings = guard.nuke_settings(self.cfg)
+        words = guard.INCIDENT_WORDS.get(check, check)
         member = await find_member(guild, actor_id)
         name = str(member) if member is not None else None
         taken: list[discord.Role] = []
-        problems: list[str] = []
+        problems: list[str] = [problem] if problem else []
         action = "none"
-        reason = clip(f"Anti-nuke: {count} {words} within {window} seconds", 400)
+        timeout_until: float | None = None
+        if by:
+            reason = clip(f"Quarantined by {by}: {detail or 'no reason given'}", 400)
+        elif window:
+            reason = clip(f"Anti-nuke: {count} {words} within {window} seconds", 400)
+        else:
+            reason = clip(f"Anti-nuke: {detail or words}", 400)
 
-        if guard.trusted(gcfg, actor_id, guild.owner_id):
+        if by is None and self.in_charge(guild, actor_id):
             action = "trusted"
-            problems.append("They are the server owner or on the trusted list, so nothing was done to them.")
+            problems.append(
+                "They are the server owner, one of the bot's owners or on the trusted list, so "
+                "nothing was done to them."
+            )
         elif member is None:
             action = "gone"
             problems.append("They are no longer in the server.")
         else:
+            was_staff = not member.bot and self.looks_like_staff(member)
             me = guild.me
             mine = me.top_role if me is not None else None
             held = [r for r in member.roles if not r.is_default() and not r.managed]
@@ -604,6 +944,19 @@ class Security(commands.Cog):
                     action = "kicked"
                 except discord.HTTPException:
                     problems.append("This bot could not be kicked: the bot needs Kick Members, and a role above it.")
+            elif settings["timeout_minutes"]:
+                minutes = settings["timeout_minutes"]
+                try:
+                    await member.timeout(dt.timedelta(minutes=minutes), reason=reason)
+                    timeout_until = time.time() + minutes * 60
+                    if action == "none":
+                        action = "muted"
+                except discord.HTTPException as exc:
+                    log.warning("anti-nuke could not time out %s in %s: %s", actor_id, guild.id, exc)
+                    problems.append(
+                        "They could not be timed out: the bot needs Moderate Members, and a role "
+                        "above every one of theirs. Discord never times out somebody with Administrator."
+                    )
             if stuck:
                 names = ", ".join(r.name for r in stuck[:10])
                 problems.append(
@@ -613,6 +966,8 @@ class Security(commands.Cog):
                 )
             if action == "none" and not problems:
                 problems.append("They hold no role the bot could take.")
+            if was_staff and action in ("stripped", "muted"):
+                self._write_on_record(guild, member, check, count, window, detail, by)
 
         incident_id = self.store.add_nuke_incident(
             guild_id=guild.id,
@@ -623,6 +978,8 @@ class Security(commands.Cog):
             action=action,
             role_ids=[r.id for r in taken],
             problem=" ".join(problems) or None,
+            timeout_until=timeout_until,
+            undone=undone,
         )
         self.audit.write(
             "security.nuke_stopped",
@@ -632,11 +989,26 @@ class Security(commands.Cog):
             count=count,
             action=action,
             roles_taken=len(taken),
+            timed_out=timeout_until is not None,
+            by=by,
+            strict=settings["strict"] or None,
             problem=" ".join(problems) or None,
         )
         log.warning("anti-nuke in %s: %s %s %s; %s", guild.id, actor_id, count, words, action)
 
-        lines = [f"{_who(member, actor_id)} {words}: {count} within {window} seconds."]
+        if by:
+            first = f"{_who(member, actor_id)} was quarantined by {by}."
+            if detail:
+                first += f" Reason: {detail}"
+        elif window:
+            first = f"{_who(member, actor_id)} {words}: {count} within {window} seconds."
+            if settings["strict"]:
+                first += " The strict hours are on, so every limit is halved."
+        else:
+            first = f"{_who(member, actor_id)} {detail or words}."
+        lines = [first]
+        if undone:
+            lines.append(f"The bot put it back: it {undone}.")
         if action == "stripped":
             lines.append(
                 f"Their {len(taken)} role{'s were' if len(taken) != 1 else ' was'} taken away: "
@@ -644,30 +1016,96 @@ class Security(commands.Cog):
             )
         if action == "kicked":
             lines.append("They are a bot, and were kicked from the server.")
+        if timeout_until is not None:
+            lines.append(f"They are timed out until <t:{int(timeout_until)}:f>.")
         lines += [f"\N{WARNING SIGN} {p}" for p in problems]
-        if taken:
-            lines.append("If this was somebody you trust, give their roles back below.")
+        if taken or timeout_until is not None:
+            lines.append(
+                "Until somebody in charge lets them go, any roles given back to them and any "
+                "lifting of their timeout are undone. If this was somebody you trust, use the "
+                "button below: only the server owner, the bot's owners and the trusted list can."
+            )
         view = None
-        if taken:
+        if taken or timeout_until is not None:
             view = discord.ui.View(timeout=None)
-            view.add_item(GiveRolesBackButton(incident_id))
-        await self.send_alert(
-            guild,
-            discord.Embed(
-                title=f"\N{OCTAGONAL SIGN} Anti-nuke: {clip(name or str(actor_id), 100)}",
-                description="\n".join(lines),
-                colour=RED,
-            ),
-            view=view,
+            label = (
+                "It was a mistake: give their roles back" if taken
+                else "It was a mistake: lift their timeout"
+            )
+            view.add_item(GiveRolesBackButton(incident_id, label))
+        title = "Quarantined" if by else "Anti-nuke"
+        embed = discord.Embed(
+            title=f"\N{OCTAGONAL SIGN} {title}: {clip(name or str(actor_id), 100)}",
+            description="\n".join(lines),
+            colour=RED,
         )
+        await self.send_alert(guild, embed, view=view)
+        if settings["dm_owner"] and action != "trusted":
+            await self.tell_owners(guild, embed)
         return incident_id
+
+    def _write_on_record(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        check: str,
+        count: int,
+        window: int,
+        detail: str | None,
+        by: str | None,
+    ) -> None:
+        """A note on a staff member's record, so the roster remembers."""
+        words = guard.INCIDENT_WORDS.get(check, check)
+        if by:
+            text = f"Quarantined by {by}" + (f": {detail}" if detail else ".")
+        elif window:
+            text = f"Stopped by the anti-nuke: {count} {words} within {window} seconds."
+        else:
+            text = f"Stopped by the anti-nuke: {detail or words}."
+        try:
+            self.store.add_staff_record(
+                guild_id=guild.id,
+                user_id=member.id,
+                kind="note",
+                detail=clip(text, 1000),
+                user_name=str(member),
+                created_label=by or "the anti-nuke",
+            )
+        except Exception:  # noqa: BLE001 - the record is a nicety; stopping them is not
+            log.exception("could not write the anti-nuke on %s's staff record", member.id)
+
+    async def tell_owners(self, guild: discord.Guild, embed: discord.Embed) -> int:
+        """DM the server owner and the bot's owners a copy of an alert.
+
+        For when the alert channel is gone, or muted on somebody's phone.
+        Returns how many it reached.
+        """
+        ids: list[int] = []
+        for value in [guild.owner_id, *(self.cfg.get("owner_ids") or [])]:
+            try:
+                uid = int(value)
+            except (TypeError, ValueError):
+                continue
+            if uid not in ids:
+                ids.append(uid)
+        copy = discord.Embed.from_dict(embed.to_dict())
+        copy.set_footer(text=f"In {guild.name}. The alert channel has buttons to undo this.")
+        reached = 0
+        for uid in ids:
+            try:
+                user = self.bot.get_user(uid) or await self.bot.fetch_user(uid)
+                await user.send(embed=copy)
+                reached += 1
+            except (discord.HTTPException, AttributeError) as exc:
+                log.info("could not DM %s about an anti-nuke alert: %s", uid, exc)
+        return reached
 
     async def give_roles_back(self, guild: discord.Guild, incident_id: int, *, by: str) -> dict[str, Any]:
         row = self.store.nuke_incident(incident_id)
         if row is None or int(row["guild_id"]) != guild.id:
             return {"ok": False, "error": "That is not an anti-nuke alert from this server."}
         if row.get("restored_at"):
-            return {"ok": False, "error": "Their roles were already given back."}
+            return {"ok": False, "error": "They were already let go."}
         member = await find_member(guild, row["user_id"])
         if member is None:
             return {"ok": False, "error": "They are no longer in the server."}
@@ -675,12 +1113,28 @@ class Security(commands.Cog):
         roles = [guild.get_role(r) for r in row["role_ids"]]
         roles = [r for r in roles if r is not None and (me is None or r < me.top_role)]
         missing = len(row["role_ids"]) - len(roles)
+        # The bot's own role changes and timeouts are never read back as
+        # somebody letting them go, so the order here does not matter to the
+        # hold. Marked last, so a failure leaves the button working.
+        reason = clip(f"Let go by {by}", 400)
         if roles:
             try:
-                await member.add_roles(*roles, reason=clip(f"Roles given back by {by}", 400))
+                await member.add_roles(*roles, reason=reason)
             except discord.HTTPException:
                 return {"ok": False, "error": "The roles could not be given back: the bot needs Manage Roles."}
-        self.store.mark_restored(incident_id, by)
+        unmuted = False
+        if row.get("timeout_until") and float(row["timeout_until"]) > time.time():
+            try:
+                await member.timeout(None, reason=reason)
+                unmuted = True
+            except discord.HTTPException:
+                return {
+                    "ok": False,
+                    "error": "Their roles are back, but their timeout could not be lifted: the bot "
+                    "needs Moderate Members. Lift it by hand.",
+                }
+        if not self.store.mark_restored(incident_id, by):
+            return {"ok": False, "error": "They were already let go."}
         self.audit.write(
             "security.roles_given_back",
             guild_id=str(guild.id),
@@ -689,8 +1143,24 @@ class Security(commands.Cog):
             by=by,
             given=len(roles),
             missing=missing,
+            unmuted=unmuted,
         )
-        return {"ok": True, "given": len(roles), "missing": missing}
+        return {"ok": True, "given": len(roles), "missing": missing, "unmuted": unmuted}
+
+    async def quarantine(self, guild: discord.Guild, member: discord.Member, *, by: str, reason: str) -> dict[str, Any]:
+        """Stop somebody by hand, exactly as the anti-nuke would."""
+        me = self.bot.user
+        if me is not None and member.id == me.id:
+            return {"ok": False, "error": "The bot will not quarantine itself."}
+        if self.in_charge(guild, member.id):
+            return {
+                "ok": False,
+                "error": "They are the server owner, one of the bot's owners or on the trusted list, "
+                "and cannot be quarantined.",
+            }
+        incident_id = await self.stop_nuker(guild, member.id, "quarantine", 1, 0, detail=reason or None, by=by)
+        row = self.store.nuke_incident(incident_id) or {}
+        return {"ok": True, "incident": row}
 
     # ---- the buttons ----
 
@@ -728,8 +1198,9 @@ class Security(commands.Cog):
         await self._refuse(interaction, self.kick_words(out))
 
     async def button_restore(self, interaction: discord.Interaction, incident_id: int) -> None:
-        if interaction.guild is None or not self.may_act(interaction.user):
-            await self._refuse(interaction, "Only somebody with Manage Server can do that.")
+        # Not Manage Server: whoever went rogue may have friends who hold it.
+        if interaction.guild is None or not self.in_charge(interaction.guild, interaction.user.id):
+            await self._refuse(interaction, IN_CHARGE_ONLY)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         out = await self.give_roles_back(interaction.guild, incident_id, by=_by(interaction.user))
@@ -739,6 +1210,8 @@ class Security(commands.Cog):
         text = f"Gave back {out['given']} role{'s' if out['given'] != 1 else ''}."
         if out["missing"]:
             text += f" {out['missing']} no longer exist or sit above the bot's own role."
+        if out.get("unmuted"):
+            text += " Their timeout is lifted."
         await self._refuse(interaction, text)
         try:
             await interaction.message.edit(view=None)  # type: ignore[union-attr]
@@ -784,6 +1257,37 @@ class Security(commands.Cog):
         else:
             await self._refuse(interaction, " ".join(out["problems"]) or "The lockdown is over.")
 
+    @app_commands.command(
+        name="quarantine",
+        description="Take somebody's roles and time them out, as the anti-nuke would.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(member="Who to stop", reason="Said in the alert and kept on their staff record")
+    async def quarantine_command(
+        self, interaction: discord.Interaction, member: discord.Member, reason: str = ""
+    ) -> None:
+        if interaction.guild is None or not self.in_charge(interaction.guild, interaction.user.id):
+            await self._refuse(interaction, IN_CHARGE_ONLY)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        out = await self.quarantine(interaction.guild, member, by=_by(interaction.user), reason=clip(reason, 300))
+        if not out["ok"]:
+            await self._refuse(interaction, out["error"])
+            return
+        row = out["incident"]
+        parts = []
+        if row.get("role_ids"):
+            parts.append(f"took {len(row['role_ids'])} role{'s' if len(row['role_ids']) != 1 else ''}")
+        if row.get("timeout_until"):
+            parts.append(f"timed them out until <t:{int(row['timeout_until'])}:f>")
+        if row.get("action") == "kicked":
+            parts.append("kicked them, as they are a bot")
+        text = f"Quarantined {member.mention}: " + (" and ".join(parts) if parts else "nothing could be done") + "."
+        if row.get("problem"):
+            text += " " + row["problem"]
+        await self._refuse(interaction, text)
+
     @lockdown.command(name="status", description="Whether the server is locked down.")
     async def lockdown_status(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:
@@ -824,6 +1328,7 @@ class Security(commands.Cog):
             ("manage_roles", "Manage Roles", "Taking roles off a nuker, and locking down @everyone."),
             ("manage_guild", "Manage Server", "Pausing invites during a lockdown."),
             ("kick_members", "Kick Members", "Kicking raiders, and kicking a bot that nukes."),
+            ("moderate_members", "Moderate Members", "Timing out somebody the anti-nuke stops."),
             ("manage_channels", "Manage Channels", "Rebuilding channels from a layout snapshot."),
         ):
             line(bool(perms.administrator or getattr(perms, attr)), f"The bot has {label}", why + f" Give the bot's role {label}.")

@@ -1,3 +1,23 @@
+# Update Log - v1.7.0 - Staff Protection
+
+**When staff go rogue**
+- **Muted as well as stripped** - anyone the anti-nuke stops now loses their roles *and* is timed out, for a day to start with
+- **Catches more** - timing lots of people out, taking roles off the other staff, making webhooks, renaming channels and roles, and deleting emojis now count too
+- **Administrator can't be handed out** - if somebody you don't trust gives a role Administrator, gives @everyone a dangerous power, or gives someone an admin role, it's put back straight away and they're stopped
+- **They stay stopped** - if another staff member gives their roles back or lifts their timeout, the bot undoes it. Only the server owner, the bot's owners and the trusted list can let them go
+- **Strict hours** - halve every limit during the hours you choose, like while you're asleep
+- **A DM to you** whenever the anti-nuke acts, so you hear even if the alert channel gets deleted
+- **`/quarantine`** - take someone's roles and time them out by hand, straight from your phone
+- **Their staff record remembers** - a private note is added when a member of staff is stopped
+- **Kick bots added by staff** - optional, off to start with
+
+**Changed**
+- The "give their roles back" button now works only for the server owner, the bot's owners and the trusted list, not anyone with Manage Server
+- The bot's owners are now never acted on by the anti-nuke, the same as the server owner
+- The bot needs the **Moderate Members** permission to time people out. Give it to the bot's role in Server Settings, then Roles
+
+---
+
 # Update Log - v1.6.0 - Rebranding
 
 **The bot's look in each server**

@@ -165,6 +165,34 @@ DEFAULTS: dict[str, Any] = {
         "nuke_role_deletes": 3,
         "nuke_bans": 5,
         "nuke_channel_creates": 8,
+        # What staff gone rogue do besides: mute people, strip other staff of
+        # their roles, make webhooks to spam with, rename everything, delete
+        # the emojis. See core/guard.py for what counts.
+        "nuke_timeouts": 5,
+        "nuke_role_removals": 8,
+        "nuke_webhook_creates": 3,
+        "nuke_renames": 6,
+        "nuke_emoji_deletes": 5,
+        # Somebody the anti-nuke stops is timed out for this long as well as
+        # losing their roles. 0 only takes the roles. Discord allows 28 days.
+        "nuke_timeout_minutes": 1440,
+        # Halve every limit above between these hours, by this PC's clock:
+        # the hours nobody in charge is awake to notice. From 22 to 7 runs
+        # through midnight; the same hour for both means all day.
+        "strict_hours": False,
+        "strict_from_hour": 0,
+        "strict_to_hour": 8,
+        # DM the server owner and the bot's owners whenever the anti-nuke
+        # acts, so they hear even if the alert channel itself is deleted.
+        "dm_owner_on_nuke": True,
+        # Undo, and stop whoever did it, when anybody but the people in
+        # charge gives a role Administrator, gives @everyone a dangerous
+        # power, or gives somebody a role with Administrator.
+        "guard_admin_grants": True,
+        # Kick a bot added by anybody but the people in charge. Off to start
+        # with: staff adding a music bot is ordinary. A bot that nukes is
+        # still kicked by the limits above once it starts.
+        "guard_bot_adds": False,
         # Said in the alert channel by the tray on the bot's PC, which keeps
         # running when the bot does not. Nothing is said about an outage
         # shorter than down_alert_minutes: an update or a restart.
@@ -312,6 +340,8 @@ GUILD_DEFAULTS: dict[str, Any] = {
         "down_alert_role_ids": [],
         # Never acted on by the anti-nuke: other moderation bots, and anybody
         # trusted completely. The server owner never is, whatever this says.
+        # These people, the owner and owner_ids are also the only ones who
+        # may give back what the anti-nuke took, or quarantine somebody.
         "trusted_user_ids": [],
     },
     "logs": {

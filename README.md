@@ -139,13 +139,14 @@ Use **OAuth2 → URL Generator** in the Developer Portal. Scopes: `bot` and
 | Create Private Threads, Manage Threads, Send Messages in Threads | tickets if `use_threads` is on |
 | View Audit Log | the anti-nuke and the server log |
 | Kick Members | kicking raiders, and kicking a bot that nukes |
+| Moderate Members | timing out somebody the anti-nuke stops |
 | Manage Server | pausing invites during a lockdown |
 | Change Nickname | giving the bot its own name in a server |
 
 Or skip the generator and use this, which is the same set as a link:
 
 ```
-https://discord.com/oauth2/authorize?client_id=<your application id>&scope=bot+applications.commands&permissions=361112923314
+https://discord.com/oauth2/authorize?client_id=<your application id>&scope=bot+applications.commands&permissions=1460624551090
 ```
 
 Already invited? You do not need to invite it again: give the bot's role the
@@ -1202,8 +1203,9 @@ panel's **Security** tab:
 
 - an **anti-raid**, which locks the server down when too many people join at
   once
-- an **anti-nuke**, which takes the power off somebody deleting channels or
-  roles, or banning, faster than any person would
+- an **anti-nuke**, which takes the power off somebody -- a member of staff
+  gone rogue, a hacked admin, a bot gone wrong -- tearing the server down
+  faster than any person would, and times them out
 - a **server log**: what happened in the server, and who did it, posted to one
   channel
 - a **message when the bot goes down**, and another when it is back
@@ -1232,6 +1234,7 @@ What the bot needs:
 | Manage Roles | taking roles off a nuker; locking @everyone down |
 | Manage Server | pausing invites during a lockdown |
 | Kick Members | kicking raiders, and kicking a bot that nukes |
+| Moderate Members | timing out somebody the anti-nuke stops |
 | Manage Channels | rebuilding channels from a layout snapshot |
 | **Its role above every role with real power** | Discord lets a bot take away only roles that sit below its own. Drag the bot's role above your admin and moderator roles in Server Settings -> Roles |
 | The Server Members intent | the anti-raid, and joins and leaves in the server log. Below |
@@ -1280,9 +1283,10 @@ keep talking because their own roles still allow it.
 
 **Off until you switch it on**, per server, under *Anti-nuke*.
 
-A nuke is an admin account that has been taken over, or a bot gone wrong,
-tearing the server down. The bot reads the server's audit log as Discord
-writes it, and when one person, within 60 seconds:
+A nuke is somebody tearing the server down: a member of staff gone rogue, an
+admin account that has been taken over, or a bot gone wrong. The bot reads
+the server's audit log as Discord writes it, and when one person, within 60
+seconds:
 
 | does this | this many times |
 |---|---|
@@ -1290,25 +1294,100 @@ writes it, and when one person, within 60 seconds:
 | deletes roles | 3 |
 | bans or kicks members (a prune counts every member it removed) | 5 |
 | creates channels | 8 |
+| times out members | 5 |
+| takes roles off somebody else -- stripping the other staff | 8 |
+| creates webhooks, which can ping @everyone as often as they like | 3 |
+| renames channels or roles | 6 |
+| deletes emojis or stickers | 5 |
 
-it takes **every role off them that sits below the bot's own** -- their power
-goes with the roles -- and kicks them as well if they are a bot. The alert says
-what they did, which roles were taken, and anything it could not take. A limit
-of 0 turns that check off.
+it **stops them**:
 
-The roles taken are remembered. **It was a mistake: give their roles back** on
-the alert, or **Give roles back** on the Security tab, returns them.
+- it takes **every role off them that sits below the bot's own**, and their
+  power goes with the roles
+- it **times them out** for a day (*Also time them out for*; 0 only takes the
+  roles), so they cannot talk, react or join voice either
+- a **bot** doing it is kicked instead
+- a staff member gets a private **note on their staff record** saying what
+  they did
 
-Only reported, never touched:
+The alert says what they did, which roles were taken, how long the timeout
+lasts, and anything it could not do. A limit of 0 turns that check off.
+Giving roles never counts, nor does lifting a timeout, nor moving channels
+about: only the things in the table.
 
-- **the server owner** -- Discord gives nobody power over them
-- **anybody on the trusted list** (*Never act on these user IDs*). Put your
-  other moderation bots here: a bot that bans five spammers in a minute is
-  doing its job.
-- this bot itself
+#### Some things take only one go
 
-It **cannot undo** what was done before it acted. Deleted channels stay
-deleted; that is what the layout snapshots are for.
+With *Undo Administrator handed out by anyone not trusted* on, as it is to
+start with, the bot does not wait for a run of these. Somebody not in charge
+(below) who
+
+- gives a role **Administrator**,
+- gives **@everyone** Administrator, Manage Server, Manage Roles, Manage
+  Channels, Manage Webhooks, Ban Members, Kick Members, Timeout Members or
+  Mention @everyone, or
+- gives somebody a role that has Administrator
+
+has it **put back at once** -- the power taken back off the role, or the role
+back off the person -- and is stopped there and then. Giving an ordinary role
+Ban Members is how moderator roles are made, so that is left alone. A bot's
+own role, made by Discord when it is invited, is left to the next switch.
+
+*Kick bots added by anyone not trusted* is **off** to start with, so staff can
+add a music bot. Switched on, a bot added by anybody not in charge is kicked as
+it arrives. Either way, a bot that starts nuking is kicked by the limits.
+
+#### Who is in charge
+
+The **server owner**, the **bot's owners** (`owner_ids`) and the **trusted
+list** (*Never act on these user IDs*). They are never acted on, only
+reported, and only they may:
+
+- let somebody the anti-nuke stopped go -- with **It was a mistake: give their
+  roles back** on the alert, or by giving the roles back by hand. Having Manage
+  Server is not enough: the person who went rogue may have friends who hold it.
+  On the panel, **Give roles back** on the Security tab does the same.
+- hand out Administrator, as above
+- **quarantine** somebody by hand: `/quarantine member reason` takes their
+  roles and times them out exactly as the anti-nuke would, with the same alert
+  and the same button. For when somebody is up to something that has not
+  crossed a limit yet. It is shown to Manage Server in Discord's menu, but
+  refuses anybody not in charge.
+
+Put your other moderation bots on the trusted list: a bot that bans five
+spammers in a minute is doing its job.
+
+#### They stay stopped
+
+Until somebody in charge lets them go, or for a week, **anything done to undo
+it by anybody else is undone**: roles given back to them are taken off again,
+and a timeout lifted is put back to when it was going to end. The alert channel
+is told who tried. Letting them go from the button gives back every role it
+took and lifts the timeout.
+
+#### The strict hours
+
+*Halve every limit during these hours*, under *Strict hours*, is for the
+hours nobody in charge is awake to notice. From 0 until 8, by the clock of the
+PC the bot runs on, every limit above is halved, rounding up: two deleted
+channels instead of three. From 22 until 7 runs through midnight; the same
+hour for both means all day. The alert says when the strict hours were on.
+
+#### Hearing about it
+
+Every time the anti-nuke acts, the alert channel is told and the alert roles
+pinged as usual, and **the server owner and the bot's owners are DMed** a copy
+(*DM the server owner and the bot's owners when it acts*). So you hear even if
+the alert channel itself was the first thing deleted. Somebody with DMs from
+the server closed is skipped.
+
+#### What it cannot do
+
+- **Undo what was done before it acted.** Deleted channels stay deleted; that
+  is what the layout snapshots are for.
+- **Take a role that sits at or above the bot's own**, or time out somebody
+  with Administrator. Drag the bot's role above every staff role; *Can it do
+  its job?* names any role in the way.
+- **Act on the server owner.** Discord gives nobody power over them.
 
 ### The server log
 
@@ -1920,7 +1999,8 @@ data/               db, audit log, archives, transcripts, backups, bot.log,
   of that, which is why both are on.
 - **The anti-raid and the anti-nuke are off until switched on**, per server,
   because both change the server by themselves. The anti-nuke never acts on
-  the server owner or anybody on its trusted list, and every role it takes
+  the server owner, the bot's owners or anybody on its trusted list, only they
+  can let somebody it stopped go, and every role it takes
   can be given back with one button. Both write to the audit log as
   `security.*`.
 - **Rebuilding the server's layout is an owner-window tool**, behind a typed

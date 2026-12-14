@@ -113,20 +113,24 @@ CREATE TABLE IF NOT EXISTS raid_joins (
 );
 
 -- Somebody the anti-nuke stopped, and the roles it took off them, so they
--- can be given back if it was a mistake.
+-- can be given back if it was a mistake. timeout_until is when the timeout
+-- it gave them runs out, and undone what it put back the way it was. Both
+-- added in 1.7.0: see INCIDENT_COLUMNS.
 CREATE TABLE IF NOT EXISTS nuke_incidents (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    guild_id     INTEGER NOT NULL,
-    user_id      INTEGER NOT NULL,
-    user_name    TEXT,
-    what         TEXT NOT NULL,
-    count        INTEGER NOT NULL,
-    at           REAL NOT NULL,
-    action       TEXT NOT NULL,
-    role_ids     TEXT,
-    problem      TEXT,
-    restored_at  REAL,
-    restored_by  TEXT
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id       INTEGER NOT NULL,
+    user_id        INTEGER NOT NULL,
+    user_name      TEXT,
+    what           TEXT NOT NULL,
+    count          INTEGER NOT NULL,
+    at             REAL NOT NULL,
+    action         TEXT NOT NULL,
+    role_ids       TEXT,
+    problem        TEXT,
+    restored_at    REAL,
+    restored_by    TEXT,
+    timeout_until  REAL,
+    undone         TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_nuke_incidents_guild
@@ -153,6 +157,13 @@ TICKET_COLUMNS: tuple[tuple[str, str], ...] = (
     ("close_reason", "TEXT"),
     ("answers", "TEXT"),
     ("claimed_at", "REAL"),
+)
+
+# Columns added to nuke_incidents after it was first made, put on an older
+# database when it is opened.
+INCIDENT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("timeout_until", "REAL"),
+    ("undone", "TEXT"),
 )
 
 # What a line on somebody's staff record can be.
@@ -204,6 +215,12 @@ class Storage:
             for name, kind in TICKET_COLUMNS:
                 if name not in have:
                     self._db.execute(f"ALTER TABLE tickets ADD COLUMN {name} {kind}")
+            have = {
+                row["name"] for row in self._db.execute("PRAGMA table_info(nuke_incidents)")
+            }
+            for name, kind in INCIDENT_COLUMNS:
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE nuke_incidents ADD COLUMN {name} {kind}")
             self._db.commit()
 
     def close(self) -> None:
@@ -1061,11 +1078,14 @@ class Storage:
         action: str,
         role_ids: list[int],
         problem: str | None,
+        timeout_until: float | None = None,
+        undone: str | None = None,
     ) -> int:
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO nuke_incidents (guild_id, user_id, user_name, what, count, at,"
-                " action, role_ids, problem) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " action, role_ids, problem, timeout_until, undone)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     guild_id,
                     user_id,
@@ -1076,6 +1096,8 @@ class Storage:
                     action,
                     json.dumps([str(r) for r in role_ids]),
                     problem,
+                    timeout_until,
+                    undone,
                 ),
             )
             self._db.commit()
@@ -1105,6 +1127,19 @@ class Storage:
                 (guild_id, max(1, int(limit))),
             ).fetchall()
         return [self._incident_out(r) for r in rows]
+
+    def held_incident(self, guild_id: int, user_id: int, since: float) -> dict[str, Any] | None:
+        """The newest incident still holding this person: they had roles
+        taken or were timed out, at or after ``since``, and nobody has let
+        them go. None when nothing holds them."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM nuke_incidents WHERE guild_id = ? AND user_id = ?"
+                " AND at >= ? AND restored_at IS NULL AND action IN ('stripped', 'muted')"
+                " ORDER BY id DESC LIMIT 1",
+                (guild_id, user_id, since),
+            ).fetchone()
+        return self._incident_out(row) if row else None
 
     def last_nuke_at(self, guild_id: int) -> float | None:
         with self._lock:

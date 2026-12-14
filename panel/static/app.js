@@ -168,13 +168,27 @@ const FIELDS = [
   { tab: "security", group: "Anti-raid", path: "security.lockdown_minutes", label: "A lockdown lifts itself after (minutes, 0 = never)", type: "number" },
   { tab: "security", group: "Anti-raid", path: "security.lockdown_pause_invites", label: "Pause invites during a lockdown", type: "bool", hint: "Discord allows 24 hours at most." },
 
-  { tab: "security", group: "Anti-nuke", path: "security.nuke_enabled", label: "Take the roles off anyone wrecking the server", type: "bool", scope: "server", hint: "A bot doing it is kicked as well. The roles can be given back with one button." },
-  { tab: "security", group: "Anti-nuke", path: "security.trusted_user_ids", label: "Never act on these user IDs", type: "idlist", scope: "server", hint: "Other moderation bots, and anyone you trust completely. The server owner is never acted on." },
-  { tab: "security", group: "Anti-nuke", path: "security.nuke_window_seconds", label: "Counted over this many seconds", type: "number" },
-  { tab: "security", group: "Anti-nuke", path: "security.nuke_channel_deletes", label: "Channels one person may delete (0 = no limit)", type: "number" },
-  { tab: "security", group: "Anti-nuke", path: "security.nuke_role_deletes", label: "Roles one person may delete (0 = no limit)", type: "number" },
-  { tab: "security", group: "Anti-nuke", path: "security.nuke_bans", label: "Members one person may ban or kick (0 = no limit)", type: "number" },
-  { tab: "security", group: "Anti-nuke", path: "security.nuke_channel_creates", label: "Channels one person may create (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke", path: "security.nuke_enabled", label: "Stop anyone wrecking the server, staff included", type: "bool", scope: "server", hint: "Their roles are taken and they are timed out. A bot doing it is kicked. One button lets them go again." },
+  { tab: "security", group: "Anti-nuke", path: "security.trusted_user_ids", label: "Never act on these user IDs", type: "idlist", scope: "server", hint: "Other moderation bots, and anyone you trust completely. With the server owner and the bot's owners, they are also the only ones who can let somebody the anti-nuke stopped go." },
+  { tab: "security", group: "Anti-nuke", path: "security.nuke_timeout_minutes", label: "Also time them out for (minutes, 0 = only take roles)", type: "number", hint: "1440 is a day. Discord allows 28 days at most." },
+  { tab: "security", group: "Anti-nuke", path: "security.dm_owner_on_nuke", label: "DM the server owner and the bot's owners when it acts", type: "bool", hint: "So you hear even if the alert channel itself is deleted." },
+  { tab: "security", group: "Anti-nuke", path: "security.guard_admin_grants", label: "Undo Administrator handed out by anyone not trusted", type: "bool", hint: "A role given Administrator, @everyone given a dangerous power, or somebody given a role with Administrator is put back at once, and whoever did it is stopped." },
+  { tab: "security", group: "Anti-nuke", path: "security.guard_bot_adds", label: "Kick bots added by anyone not trusted", type: "bool", hint: "Off to start with, so staff can add a music bot. A bot that nukes is kicked by the limits anyway." },
+
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_window_seconds", label: "Counted over this many seconds", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_channel_deletes", label: "Channels one person may delete (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_role_deletes", label: "Roles one person may delete (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_bans", label: "Members one person may ban or kick (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_channel_creates", label: "Channels one person may create (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_timeouts", label: "Members one person may time out (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_role_removals", label: "Times one person may take roles off somebody else (0 = no limit)", type: "number", hint: "Staff being stripped of their roles. Giving roles never counts." },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_webhook_creates", label: "Webhooks one person may create (0 = no limit)", type: "number", hint: "A webhook can ping @everyone as often as it likes." },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_renames", label: "Channels and roles one person may rename (0 = no limit)", type: "number" },
+  { tab: "security", group: "Anti-nuke limits", path: "security.nuke_emoji_deletes", label: "Emojis and stickers one person may delete (0 = no limit)", type: "number" },
+
+  { tab: "security", group: "Strict hours", path: "security.strict_hours", label: "Halve every limit during these hours", type: "bool", hint: "For the hours nobody in charge is awake to notice. By the clock of the PC the bot runs on." },
+  { tab: "security", group: "Strict hours", path: "security.strict_from_hour", label: "From, 0 to 23", type: "number" },
+  { tab: "security", group: "Strict hours", path: "security.strict_to_hour", label: "Until, 0 to 23", type: "number", hint: "From 22 until 7 runs through midnight. The same hour for both means all day." },
 
   { tab: "security", group: "Server log", path: "logs.channel_id", label: "Server log channel", type: "channel", scope: "server", hint: "Nothing is logged until one is chosen." },
   { tab: "security", group: "Server log", path: "logs.members", label: "Joins and leaves", type: "bool", hint: "Needs the Server Members intent." },
@@ -5010,8 +5024,10 @@ async function refreshSecurity({ quiet = false } = {}) {
 }
 
 function incidentWords(row) {
-  if (row.restored_at) return `Roles taken, then given back by ${row.restored_by}`;
-  if (row.action === "stripped") return `${howMany(row.roles, "role")} taken away`;
+  const muted = row.timeout_until ? `, timed out until ${dateWords(row.timeout_until)}` : "";
+  if (row.restored_at) return `Stopped, then let go by ${row.restored_by}`;
+  if (row.action === "stripped") return `${howMany(row.roles, "role")} taken away${muted}`;
+  if (row.action === "muted") return `Timed out until ${dateWords(row.timeout_until)}`;
   if (row.action === "kicked") return "A bot: kicked";
   if (row.action === "trusted") return "Trusted: left alone";
   if (row.action === "gone") return "Already gone";
@@ -5029,7 +5045,7 @@ function renderSecurity() {
       d.raid_enabled && !d.members_intent ? "cannot see anyone join" : "",
       d.raid_enabled && d.members_intent ? "ok" : "warn",
     ],
-    ["Anti-nuke", d.nuke_enabled ? "on" : "off", "", d.nuke_enabled ? "ok" : "warn"],
+    ["Anti-nuke", d.nuke_enabled ? "on" : "off", d.nuke_enabled && d.strict_now ? "strict hours: limits halved" : "", d.nuke_enabled ? "ok" : "warn"],
     [
       "Alerts go to",
       d.alert_channel ? `#${d.alert_channel}` : "nowhere",
@@ -5091,15 +5107,17 @@ function renderSecurity() {
     const who = make("td");
     who.append(person(row.user_name, row.user_id));
     const done = make("td", "", incidentWords(row));
+    if (row.undone) done.append(make("span", "fine muted cell-sub", `Put back: it ${row.undone}.`));
     if (row.problem) done.append(make("span", "fine muted cell-sub", row.problem));
     const act = make("td", "cell-act");
-    if (row.action === "stripped" && row.roles && !row.restored_at) {
-      const button = make("button", "btn btn-ghost btn-sm", "Give roles back");
+    const holding = (row.action === "stripped" && row.roles) || row.action === "muted";
+    if (holding && !row.restored_at) {
+      const button = make("button", "btn btn-ghost btn-sm", row.roles ? "Give roles back" : "Lift timeout");
       button.type = "button";
       button.addEventListener("click", () => giveRolesBack(row, button));
       act.append(button);
     }
-    tr.append(when, who, make("td", "", `${row.count} ${row.what}`), done, act);
+    tr.append(when, who, make("td", "", row.instant ? row.what : `${row.count} ${row.what}`), done, act);
     body.append(tr);
   }
   $("security-incidents").closest(".table-wrap").hidden = rows.length === 0;
@@ -5107,14 +5125,21 @@ function renderSecurity() {
 }
 
 async function giveRolesBack(row, button) {
+  const what = [];
+  if (row.roles) what.push(`give them back the ${howMany(row.roles, "role")} the anti-nuke took`);
+  if (row.timeout_until && row.timeout_until * 1000 > Date.now()) what.push("lift their timeout");
   const ok = window.confirm(
-    `Give ${row.user_name || row.user_id} back the ${howMany(row.roles, "role")} the anti-nuke took?`
+    `Let ${row.user_name || row.user_id} go? This will ${what.join(" and ") || "mark them let go"}.`
   );
   if (!ok) return;
   button.disabled = true;
   try {
     const out = await api("/api/security/restore", { method: "POST", body: { incident_id: row.id } });
-    toast(`Gave back ${howMany(out.given, "role")}.` + (out.missing ? ` ${out.missing} no longer exist.` : ""));
+    toast(
+      `Gave back ${howMany(out.given, "role")}.` +
+        (out.missing ? ` ${out.missing} no longer exist.` : "") +
+        (out.unmuted ? " Their timeout is lifted." : "")
+    );
     await refreshSecurity();
   } catch (e) {
     toast(e.message, "error");

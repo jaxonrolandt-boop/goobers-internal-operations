@@ -2,9 +2,10 @@
 
 What it shows: whether the anti-raid and the anti-nuke can do their job (the
 member list, the bot's permissions, where its role sits), the lockdown if
-there is one, and the anti-nuke's recent alerts. What it does: start and end
-a lockdown, kick the accounts that joined in a raid, give back the roles the
-anti-nuke took, and send a test alert.
+there is one, whether the strict hours are on, and the anti-nuke's recent
+alerts. What it does: start and end a lockdown, kick the accounts that joined
+in a raid, let somebody the anti-nuke stopped go (their roles back and their
+timeout lifted), and send a test alert.
 
 The work itself is done by cogs/security.py, the same code the buttons on
 the alerts in Discord run, so the two can never disagree. Settings are saved
@@ -71,7 +72,8 @@ class SecurityPanel:
             "id": str(row["id"]),
             "user_id": _sid(row.get("user_id")),
             "user_name": row.get("user_name") or self.panel._name_for(guild, row.get("user_id")),
-            "what": guard.NUKE_CHECKS.get(row.get("what") or "", ("", row.get("what") or "", ()))[1],
+            "what": guard.INCIDENT_WORDS.get(row.get("what") or "", row.get("what") or ""),
+            "instant": (row.get("what") or "") not in guard.NUKE_CHECKS,
             "count": row.get("count"),
             "at": row.get("at"),
             "action": row.get("action"),
@@ -79,6 +81,8 @@ class SecurityPanel:
             "problem": row.get("problem") or "",
             "restored_at": row.get("restored_at"),
             "restored_by": row.get("restored_by") or "",
+            "timeout_until": row.get("timeout_until"),
+            "undone": row.get("undone") or "",
         }
 
     @staticmethod
@@ -105,6 +109,7 @@ class SecurityPanel:
                 "members_intent": bool(getattr(self.bot, "members_intent", False)),
                 "raid_enabled": bool(gcfg.get("security.raid_enabled")),
                 "nuke_enabled": bool(gcfg.get("security.nuke_enabled")),
+                "strict_now": guard.strict_now(self.cfg),
                 "alert_channel": self._channel_name(guild, alert_id),
                 "alert_is_fallback": bool(alert_id) and not gcfg.get("security.alert_channel_id"),
                 "log_channel": self._channel_name(guild, gcfg.get("logs.channel_id")),
