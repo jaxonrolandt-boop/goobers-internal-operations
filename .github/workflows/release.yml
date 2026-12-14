@@ -1,40 +1,71 @@
-# Publishes an update when a version tag is pushed.
+# Publishes an update whenever main holds a version that is not released yet.
 #
-#   git tag v1.8.0 && git push origin v1.8.0
+# Raise VERSION in core/version.py, put that version's entry at the top of
+# CHANGELOG.md, and push to main. This notices the new number, runs the
+# self-test, builds the update zip with .github/build_update.py, and
+# publishes it as release v<version>, making the tag itself, with the
+# changelog entry as its notes. The bot's PC picks it up the next time
+# "Install update..." is clicked.
 #
-# The tag must match core/version.py, and CHANGELOG.md must start with that
-# version's entry. The self-test has to pass; then the update zip is built
-# by .github/build_update.py and published as a release with the changelog
-# entry as its notes. The bot's PC picks it up the next time "Install
-# update..." is clicked. If anything fails, nothing is published.
+# A push that does not change the version finds it already released and
+# stops there. Pushing a tag v<version> by hand works too, and so does
+# "Run workflow" on the Actions tab. If anything fails, nothing is
+# published, and the Actions tab says why.
 name: Publish update
 
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# One at a time, so two quick pushes cannot both publish the same version.
 concurrency:
-  group: release-${{ github.ref }}
+  group: publish-update
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Is this version released yet?
+        id: version
+        run: |
+          version=$(python3 -c "import re; print(re.search(r'^VERSION = \"(\d+\.\d+\.\d+)\"$', open('core/version.py').read(), re.M).group(1))")
+          tag="v${version}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${tag}" ]; then
+            echo "::error::The tag is ${GITHUB_REF_NAME} but core/version.py says ${version}."
+            exit 1
+          fi
+          if gh release view "${tag}" > /dev/null 2>&1; then
+            echo "${tag} is already published. Nothing to do."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "${tag} is not published yet. Publishing it."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.version.outputs.publish == 'true'
         with:
           python-version: "3.14"
 
       - name: Install requirements
+        if: steps.version.outputs.publish == 'true'
         run: python -m pip install -r requirements.txt
 
       - name: Self-test
+        if: steps.version.outputs.publish == 'true'
         # The tray icon is Windows-only; its tests skip themselves, and this
         # stops pystray looking for a screen the runner does not have.
         env:
@@ -42,13 +73,13 @@ jobs:
         run: python smoke_test.py
 
       - name: Build the update
-        run: python .github/build_update.py --out dist --tag "${GITHUB_REF_NAME}"
+        if: steps.version.outputs.publish == 'true'
+        run: python .github/build_update.py --out dist --commit "${GITHUB_SHA}" --tag "${{ steps.version.outputs.tag }}"
 
       - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: steps.version.outputs.publish == 'true'
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/goobers-update-*.zip \
-            --title "${GITHUB_REF_NAME}" \
+          gh release create "${{ steps.version.outputs.tag }}" dist/goobers-update-*.zip \
+            --title "${{ steps.version.outputs.tag }}" \
             --notes-file dist/release-notes.md \
-            --verify-tag
+            --target "${GITHUB_SHA}"

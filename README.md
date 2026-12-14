@@ -1833,22 +1833,23 @@ that owns it.
 
 ### Publishing a new version
 
-Releases publish themselves. Pushing a version tag starts a GitHub Action
-(`.github/workflows/release.yml`) that runs the self-test, builds the update
-zip with `.github/build_update.py` and publishes it as a release, with that
-version's `CHANGELOG.md` entry as its notes:
+Releases publish themselves. To put out a new version:
 
-```
-git tag v1.8.0
-git push origin v1.8.0
-```
+1. Raise `VERSION` in `core/version.py`: the middle number for a new
+   feature, the last for fixes alone.
+2. Put that version's entry at the top of `CHANGELOG.md`.
+3. Push to `main`.
 
-Before tagging, raise `VERSION` in `core/version.py` and put the new entry at
-the top of `CHANGELOG.md`, and push both to `main`. The Action refuses a tag
-that does not match `core/version.py` or has no changelog entry, and
-publishes nothing if the self-test fails; the **Actions** tab on GitHub says
-why. Once it is published, **Install update...** on the server PC picks it
-up.
+A GitHub Action (`.github/workflows/release.yml`) notices the new number,
+runs the self-test, builds the update zip with `.github/build_update.py` and
+publishes it as release `v<version>`, with the changelog entry as its notes.
+Once it is published, **Install update...** on the server PC picks it up. A
+push that leaves the version alone finds it already released and does
+nothing.
+
+It publishes nothing if the self-test fails, or the changelog has no entry
+for the version; the **Actions** tab on GitHub says why. Pushing a tag
+`v<version>` by hand, or **Run workflow** on the Actions tab, starts it too.
 
 The zip holds every committed file the updater accepts, read from git, so
 nothing uncommitted -- `.env`, `config.json`, `data\` -- can end up in it.
