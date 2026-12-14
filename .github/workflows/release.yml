@@ -1,0 +1,54 @@
+# Publishes an update when a version tag is pushed.
+#
+#   git tag v1.8.0 && git push origin v1.8.0
+#
+# The tag must match core/version.py, and CHANGELOG.md must start with that
+# version's entry. The self-test has to pass; then the update zip is built
+# by .github/build_update.py and published as a release with the changelog
+# entry as its notes. The bot's PC picks it up the next time "Install
+# update..." is clicked. If anything fails, nothing is published.
+name: Publish update
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install requirements
+        run: python -m pip install -r requirements.txt
+
+      - name: Self-test
+        # The tray icon is Windows-only; its tests skip themselves, and this
+        # stops pystray looking for a screen the runner does not have.
+        env:
+          PYSTRAY_BACKEND: dummy
+        run: python smoke_test.py
+
+      - name: Build the update
+        run: python .github/build_update.py --out dist --tag "${GITHUB_REF_NAME}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/goobers-update-*.zip \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file dist/release-notes.md \
+            --verify-tag

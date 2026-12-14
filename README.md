@@ -1831,6 +1831,29 @@ Anyone who can publish a release in that repository can put code on every
 PC that installs from it. Turn on two-step sign-in for the GitHub account
 that owns it.
 
+### Publishing a new version
+
+Releases publish themselves. Pushing a version tag starts a GitHub Action
+(`.github/workflows/release.yml`) that runs the self-test, builds the update
+zip with `.github/build_update.py` and publishes it as a release, with that
+version's `CHANGELOG.md` entry as its notes:
+
+```
+git tag v1.8.0
+git push origin v1.8.0
+```
+
+Before tagging, raise `VERSION` in `core/version.py` and put the new entry at
+the top of `CHANGELOG.md`, and push both to `main`. The Action refuses a tag
+that does not match `core/version.py` or has no changelog entry, and
+publishes nothing if the self-test fails; the **Actions** tab on GitHub says
+why. Once it is published, **Install update...** on the server PC picks it
+up.
+
+The zip holds every committed file the updater accepts, read from git, so
+nothing uncommitted -- `.env`, `config.json`, `data\` -- can end up in it.
+`python .github/build_update.py --out dist` builds the same zip by hand.
+
 ### Nightly backups
 
 Every night after 04:00, by the PC's own clock, the bot copies `config.json`,
